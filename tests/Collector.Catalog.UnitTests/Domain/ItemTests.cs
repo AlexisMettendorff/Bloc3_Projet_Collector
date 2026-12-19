@@ -79,8 +79,9 @@ public sealed class ItemTests
         var change = Assert.Single(item.PriceHistory);
         Assert.Equal((120m, 95m, later), (change.OldPrice, change.NewPrice, change.ChangedAt));
         Assert.NotNull(result.Event);
-        Assert.Equal((item.Id, "seller-1", 120m, 95m, "EUR"),
-            (result.Event.ItemId, result.Event.SellerId, result.Event.OldPrice, result.Event.NewPrice, result.Event.Currency));
+        Assert.Equal((item.Id, "seller-1", item.Title, 120m, 95m, "EUR", later),
+            (result.Event.ItemId, result.Event.SellerId, result.Event.Title, result.Event.OldPrice, result.Event.NewPrice,
+             result.Event.Currency, result.Event.ChangedAt));
     }
 
     [Fact]

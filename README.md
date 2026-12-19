@@ -3,26 +3,37 @@
 Prototype de la marketplace d'objets de collection entre particuliers **Collector.shop**
 (projet « Superviser et assurer le développement des applications logicielles »).
 
-Fonctionnalité implémentée : **mise en vente d'un article et suivi de son prix** (US-01 à US-04,
-voir [docs/04-exigences-backlog.md](docs/04-exigences-backlog.md)).
+Fonctionnalité implémentée : **mise en vente d'un article et suivi de son prix** (US-01 à US-07,
+voir [docs/04-exigences-backlog.md](docs/04-exigences-backlog.md)). Un changement de prix est enregistré par le
+service Catalog, publié sur RabbitMQ via une *outbox* transactionnelle, puis transmis aux acheteurs qui suivent
+l'article (service Notifications) et à la file du composant anti-fraude.
 
 ## Prérequis
 
 - SDK .NET **10.0.404** (version fixée par [`global.json`](global.json))
-- Docker Desktop (PostgreSQL et Keycloak en local, Testcontainers pour les tests)
+- Docker Desktop (PostgreSQL, RabbitMQ et Keycloak en local, Testcontainers pour les tests)
 - Pour le déploiement : Minikube, kubectl **1.35**, Helm
 
 ## Démarrage local
 
 ```bash
-dotnet tool restore                                   # dotnet-ef, ReportGenerator
-docker compose -f deploy/local/compose.yaml up -d     # PostgreSQL 18 (5432) + Keycloak 26 (8081)
-dotnet run --project src/Collector.Catalog.Api        # http://localhost:5261, migrations appliquées au démarrage
+dotnet tool restore                                       # dotnet-ef, ReportGenerator
+docker compose -f deploy/local/compose.yaml up -d --wait  # PostgreSQL 18 (5432), RabbitMQ 4.3 (5672), Keycloak 26 (8081)
+dotnet run --project src/Collector.Catalog.Api            # http://localhost:5261
+dotnet run --project src/Collector.Notifications.Api      # http://localhost:5271
 ```
 
-- Documentation interactive de l'API : http://localhost:5261/scalar
+Les migrations sont appliquées au démarrage de chaque service (environnement `Development` uniquement).
+
+- Documentation interactive des API : http://localhost:5261/scalar et http://localhost:5271/scalar
 - Console Keycloak : http://localhost:8081 (admin / `dev-only-admin-pwd`), realm `collector`
+- Console RabbitMQ : http://localhost:15672 (admin / `dev-only-rabbit-admin-pwd`), vhost `collector`
 - Comptes de test : `alice` (vendeuse et acheteuse), `bob` (vendeur), `claire` (acheteuse) ; mot de passe `<nom>-dev-password`
+
+La topologie RabbitMQ (exchange, files quorum, *dead-letter*, un utilisateur par service au moindre privilège) est
+chargée depuis [`deploy/rabbitmq/definitions.json`](deploy/rabbitmq/definitions.json), le même fichier que les tests.
+Après une mise à jour du dépôt qui modifie l'initialisation des bases, recréer le volume :
+`docker compose -f deploy/local/compose.yaml down -v`.
 
 Obtenir un jeton (client de démonstration `collector-cli`, à désactiver en production) :
 
@@ -42,22 +53,27 @@ dotnet reportgenerator "-reports:TestResults/**/coverage.cobertura.xml" "-target
 | Projet | Type | Outils |
 |---|---|---|
 | `Collector.Catalog.UnitTests` | Unitaires (règles métier RG-01 à RG-12) | xUnit |
-| `Collector.Catalog.IntegrationTests` | Intégration (API + PostgreSQL réel + validation JWT) | WebApplicationFactory, Testcontainers |
-| `Collector.Catalog.AcceptanceTests` | Acceptation (critères Gherkin des US) | Reqnroll |
+| `Collector.Catalog.IntegrationTests` | Intégration : API + PostgreSQL réel + validation JWT + publication RabbitMQ | WebApplicationFactory, Testcontainers |
+| `Collector.Notifications.IntegrationTests` | Intégration : abonnements, consommateur RabbitMQ (idempotence, *dead-letter*), droits AMQP | WebApplicationFactory, Testcontainers |
+| `Collector.AcceptanceTests` | Acceptation de bout en bout (critères Gherkin des US-01 à US-07) | Reqnroll |
+| `Collector.Testing` | Infrastructure partagée : APIs en mémoire, conteneurs, jetons JWT de test | — |
 
 ## Structure
 
 ```
 src/
-  Collector.Contracts/              Événements partagés entre services (ItemPriceChanged)
+  Collector.Contracts/              Événements partagés entre services (ItemPriceChanged, CatalogEvents)
+  Collector.ServiceDefaults/        Socle commun : authentification Keycloak, sondes, Problem Details, connexion RabbitMQ
   Collector.Catalog.Api/            Service Catalog
     Domain/                         Règles métier (Item, Category, Commission, ContactInfoDetector)
     Features/                       Endpoints (minimal APIs) par fonctionnalité
-    Infrastructure/                 EF Core, outbox, migrations
-    Security/                       Authentification Keycloak (JWT) et politiques d'autorisation
-  Collector.Notifications.Api/      Abonnements, notifications + consommateur d'événements
+    Infrastructure/                 EF Core, migrations, outbox et sa publication sur RabbitMQ
+  Collector.Notifications.Api/      Service Notifications
+    Domain/                         Abonnements, notifications
+    Features/                       Endpoints (suivre un article, espace personnel)
+    Messaging/                      Consommateur ItemPriceChanged (idempotent)
 tests/                              Tests unitaires, d'intégration, d'acceptation + infrastructure partagée
-deploy/                             Keycloak (realm), environnement local, Kubernetes
+deploy/                             Keycloak (realm), RabbitMQ (topologie), environnement local, Kubernetes
 sandbox/                            Expérimentation des plateformes (voir docs/06)
 load-tests/                         Tests de charge
 docs/                               Livrables (processus, architecture, expérimentation, remédiation)

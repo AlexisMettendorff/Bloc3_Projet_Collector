@@ -1,20 +1,60 @@
-using Collector.Notifications.Api;
+using System.Text.Json.Serialization;
+using Collector.Notifications.Api.Features;
+using Collector.Notifications.Api.Infrastructure;
+using Collector.Notifications.Api.Messaging;
+using Collector.ServiceDefaults.Hosting;
+using Collector.ServiceDefaults.Messaging;
+using Collector.ServiceDefaults.Security;
+using Microsoft.EntityFrameworkCore;
+using Scalar.AspNetCore;
 
 var builder = WebApplication.CreateBuilder(args);
 
-builder.Services.AddOpenApi();
-builder.Services.AddHealthChecks();
+// --- Persistance : base propre au service (abonnements, notifications, messages traités) ---
+builder.Services.AddDbContext<NotificationsDbContext>(o => o
+    .UseNpgsql(builder.Configuration.GetConnectionString("Notifications"))
+    .UseSnakeCaseNamingConvention());
+
+// --- Messagerie : consommation de ItemPriceChanged sur la file du service ---
+builder.Services.AddCollectorRabbitMq();
+builder.Services.Configure<ConsumerOptions>(builder.Configuration.GetSection("Consumer"));
+builder.Services.AddScoped<PriceChangedHandler>();
 builder.Services.AddHostedService<PriceChangedConsumer>();
+
+// --- Sécurité : même realm Keycloak et même audience que Catalog ---
+builder.Services.AddCollectorAuthentication(builder.Configuration);
+
+// --- API ---
+builder.Services.AddCollectorProblemDetails();
+builder.Services.ConfigureHttpJsonOptions(o => o.SerializerOptions.Converters.Add(new JsonStringEnumConverter()));
+builder.Services.AddOpenApi();
+builder.Services.AddSingleton(TimeProvider.System);
+
+builder.Services.AddHealthChecks().AddDbContextCheck<NotificationsDbContext>(tags: [HostingExtensions.ReadyTag]);
+builder.Services.AddCollectorForwardedHeaders();
 
 var app = builder.Build();
 
-if (app.Environment.IsDevelopment())
+app.UseForwardedHeaders();
+app.UseExceptionHandler();
+app.UseStatusCodePages();
+
+app.UseAuthentication();
+app.UseAuthorization();
+
+if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("OpenApi:Enabled"))
 {
     app.MapOpenApi();
+    app.MapScalarApiReference();
 }
 
-// Sondes Kubernetes (liveness / readiness)
-app.MapHealthChecks("/health/live");
-app.MapHealthChecks("/health/ready");
+app.MapCollectorHealthChecks();
+app.MapNotificationEndpoints();
+
+if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+{
+    await using var scope = app.Services.CreateAsyncScope();
+    await scope.ServiceProvider.GetRequiredService<NotificationsDbContext>().Database.MigrateAsync();
+}
 
 await app.RunAsync();

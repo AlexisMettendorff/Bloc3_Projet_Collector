@@ -1,8 +1,8 @@
 using System.Security.Claims;
 using Collector.Catalog.Api.Domain;
 using Collector.Catalog.Api.Infrastructure;
-using Collector.Catalog.Api.Security;
 using Collector.Contracts.Events;
+using Collector.ServiceDefaults.Security;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
 

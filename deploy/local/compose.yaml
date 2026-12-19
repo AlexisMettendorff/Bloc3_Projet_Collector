@@ -1,4 +1,4 @@
-# Environnement de développement local : PostgreSQL + Keycloak.
+# Environnement de développement local : PostgreSQL + RabbitMQ + Keycloak.
 # Usage : docker compose -f deploy/local/compose.yaml up -d
 # Les mots de passe ci-dessous sont réservés au poste de développement.
 name: collector-dev
@@ -14,9 +14,26 @@ services:
       - "127.0.0.1:5432:5432"
     volumes:
       - pgdata:/var/lib/postgresql
+      # Base et utilisateur du service Notifications (créés au premier démarrage du volume)
+      - ./postgres-init:/docker-entrypoint-initdb.d:ro
     healthcheck:
       test: ["CMD-SHELL", "pg_isready -U catalog_app -d catalog"]
       interval: 5s
+      retries: 10
+
+  rabbitmq:
+    image: rabbitmq:4.3.4-management-alpine
+    ports:
+      - "127.0.0.1:5672:5672"
+      # Console d'administration : http://localhost:15672 (compte admin)
+      - "127.0.0.1:15672:15672"
+    volumes:
+      # Même topologie que les tests et que le Messaging Topology Operator en Kubernetes
+      - ../rabbitmq/rabbitmq.conf:/etc/rabbitmq/conf.d/90-collector.conf:ro
+      - ../rabbitmq/definitions.json:/etc/rabbitmq/definitions.json:ro
+    healthcheck:
+      test: ["CMD", "rabbitmq-diagnostics", "-q", "check_port_connectivity"]
+      interval: 10s
       retries: 10
 
   keycloak:

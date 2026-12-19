@@ -1,7 +1,11 @@
 using System.Net;
 using System.Net.Http.Headers;
 using System.Net.Http.Json;
-using Collector.Catalog.Testing;
+using System.Text;
+using Collector.Testing;
+using Microsoft.AspNetCore.Routing;
+using Microsoft.AspNetCore.TestHost;
+using Microsoft.Extensions.DependencyInjection;
 
 namespace Collector.Catalog.IntegrationTests;
 
@@ -59,5 +63,22 @@ public sealed class SecurityTests(CatalogApiFixture fixture) : CatalogApiTestBas
         using var response = await client.PostAsJsonAsync("/api/items", ItemRequests.Valid() with { Price = 0m });
 
         Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)] // comportement de l'environnement Development (exception levée puis traitée)
+    public async Task Malformed_body_is_a_client_error_not_a_server_error(bool throwOnBadRequest)
+    {
+        await using var api = Api.WithWebHostBuilder(b => b.ConfigureTestServices(s =>
+            s.Configure<RouteHandlerOptions>(o => o.ThrowOnBadRequest = throwOnBadRequest)));
+        using var client = TestAuthentication.Authorize(api.CreateClient(), TestUsers.Alice);
+        // Corps encodé en Latin-1 au lieu d'UTF-8 (cas réel d'un client Windows PowerShell 5.1)
+        using var content = new ByteArrayContent(Encoding.Latin1.GetBytes("{\"title\":\"Figurine très rare\"}"));
+        content.Headers.ContentType = new MediaTypeHeaderValue("application/json");
+
+        using var response = await client.PostAsync(new Uri("/api/items", UriKind.Relative), content);
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
 }

@@ -139,7 +139,7 @@ public sealed class Item
             Status = ItemStatus.ManualReview;
         }
 
-        return PriceChangeResult.Success(new ItemPriceChanged(Id, SellerId, oldPrice, newPrice, Currency, now));
+        return PriceChangeResult.Success(new ItemPriceChanged(Id, SellerId, Title, oldPrice, newPrice, Currency, now));
     }
 }
 

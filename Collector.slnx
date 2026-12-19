@@ -3,11 +3,13 @@
     <Project Path="src/Collector.Catalog.Api/Collector.Catalog.Api.csproj" />
     <Project Path="src/Collector.Contracts/Collector.Contracts.csproj" />
     <Project Path="src/Collector.Notifications.Api/Collector.Notifications.Api.csproj" />
+    <Project Path="src/Collector.ServiceDefaults/Collector.ServiceDefaults.csproj" />
   </Folder>
   <Folder Name="/tests/">
-    <Project Path="tests/Collector.Catalog.AcceptanceTests/Collector.Catalog.AcceptanceTests.csproj" />
+    <Project Path="tests/Collector.AcceptanceTests/Collector.AcceptanceTests.csproj" />
     <Project Path="tests/Collector.Catalog.IntegrationTests/Collector.Catalog.IntegrationTests.csproj" />
-    <Project Path="tests/Collector.Catalog.Testing/Collector.Catalog.Testing.csproj" />
     <Project Path="tests/Collector.Catalog.UnitTests/Collector.Catalog.UnitTests.csproj" />
+    <Project Path="tests/Collector.Notifications.IntegrationTests/Collector.Notifications.IntegrationTests.csproj" />
+    <Project Path="tests/Collector.Testing/Collector.Testing.csproj" />
   </Folder>
 </Solution>

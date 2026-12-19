@@ -7,7 +7,7 @@
         <Configuration>
           <Format>cobertura,opencover</Format>
           <!-- Seul le code de production est mesuré -->
-          <Include>[Collector.*.Api]*,[Collector.Contracts]*</Include>
+          <Include>[Collector.*.Api]*,[Collector.Contracts]*,[Collector.ServiceDefaults]*</Include>
           <!-- Code généré : migrations EF Core, générateurs de source (OpenAPI, Regex) -->
           <ExcludeByFile>**/Migrations/*.cs</ExcludeByFile>
           <ExcludeByAttribute>GeneratedCodeAttribute,CompilerGeneratedAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>

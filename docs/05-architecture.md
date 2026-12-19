@@ -189,6 +189,20 @@ sequenceDiagram
 - **Pas de couplage** : une panne de l'anti-fraude ou de Notifications n'affecte pas la modification de prix ; les messages restent dans leur file durable (US-07).
 - Les messages qui échouent après plusieurs tentatives vont dans une *dead-letter queue* pour analyse.
 
+**Mise en œuvre dans le POC** (US-04 à US-07) :
+
+| Point | Choix | Pourquoi |
+|---|---|---|
+| Lecture de l'*outbox* | `SELECT … FOR UPDATE SKIP LOCKED`, par lots de 50, toutes les secondes | Plusieurs réplicas de Catalog (autoscaling) publient en parallèle sans jamais publier le même message en même temps |
+| Publication | *Publisher confirms* et `mandatory` : le message n'est marqué publié qu'après la confirmation du broker et s'il a atteint au moins une file | Un message confirmé est stocké durablement (files quorum répliquées) ; un message sans destination est une erreur, pas une perte silencieuse |
+| Broker indisponible | Le lot s'arrête, la tentative est comptée (`attempts`) et la publication reprend avec une attente exponentielle plafonnée à 30 s | Le changement de prix reste possible ; RabbitMQ ne fait pas partie de la sonde de disponibilité de Catalog |
+| Idempotence | Table `processed_messages` (clé : `MessageId` + consommateur), écrite dans la même transaction que les notifications | La livraison est « au moins une fois » ; deux livraisons simultanées sur deux réplicas sont sérialisées par la clé primaire |
+| Messages invalides | Rejet sans remise en file, donc routage vers `catalog.events.dead-letters` ; erreur transitoire : remise en file, puis *dead-letter* après 5 livraisons (`x-delivery-limit`) | Un message illisible ne bloque pas la file et reste analysable |
+| Évolution du contrat | Ajout de champs uniquement (ex. titre de l'article ajouté à `ItemPriceChanged`) ; le consommateur tolère un champ absent | Déploiement indépendant des services, sans version coordonnée |
+| Topologie et droits | Déclarés par l'infrastructure, jamais par les services : fichier de définitions en développement et en test ([`deploy/rabbitmq`](../deploy/rabbitmq/definitions.json)), Messaging Topology Operator en Kubernetes. Aucun service n'a le droit `configure` ; Catalog peut seulement écrire sur `catalog.events`, Notifications et l'anti-fraude peuvent seulement lire leur file | Moindre privilège, vérifié par des tests (un accès interdit est refusé avec le code AMQP 403) |
+
+**Mesure** (poste de développement, 19/12/2026) : entre la réponse au changement de prix et l'apparition de la notification dans l'espace de l'acheteur, il s'écoule de **0,1 à 1 s**. Ce délai est borné par l'intervalle de lecture de l'*outbox*. La première publication prend environ 2,5 s, le temps d'ouvrir la connexion AMQP.
+
 ## 5.6 Données
 
 Chaque service a sa propre base logique dans le cluster PostgreSQL, avec son propre utilisateur. Aucun service ne lit la base d'un autre.
@@ -196,7 +210,7 @@ Chaque service a sa propre base logique dans le cluster PostgreSQL, avec son pro
 | Service | Tables |
 |---|---|
 | Catalog | `categories` (avec prix plafond de revue), `items` (statut, prix, frais de port, vendeur, motif de refus, URL des photos en `text[]`, jeton de concurrence `xmin`), `price_changes`, `outbox_messages` (charge utile `jsonb`, index partiel sur les messages non publiés) |
-| Notifications | `subscriptions` (acheteur suit article), `notifications`, `processed_messages` (idempotence) |
+| Notifications | `subscriptions` (clé acheteur + article, index sur l'article), `notifications` (index unique message source + destinataire, filet de sécurité contre les doublons), `processed_messages` (clé `MessageId` + consommateur : idempotence) |
 | Keycloak | Schéma géré par Keycloak |
 
 Montants stockés en `numeric(10,2)` (jamais en flottant) ; identifiants en UUID v7 (non devinables, triables).

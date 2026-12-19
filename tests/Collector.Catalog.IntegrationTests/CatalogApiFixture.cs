@@ -1,8 +1,12 @@
-﻿using Collector.Catalog.Testing;
+﻿using Collector.Testing;
 
 namespace Collector.Catalog.IntegrationTests;
 
-/// <summary>Une seule API et un seul conteneur PostgreSQL pour toute la collection de tests.</summary>
+/// <summary>
+/// Une seule API et un seul conteneur PostgreSQL pour toute la collection de tests.
+/// Publication de l'outbox désactivée : ces tests vérifient le contenu de l'outbox, pas son envoi
+/// (voir <see cref="OutboxPublishingTests"/>).
+/// </summary>
 public sealed class CatalogApiFixture : IAsyncLifetime
 {
     public CatalogApiFactory Factory { get; } = new();

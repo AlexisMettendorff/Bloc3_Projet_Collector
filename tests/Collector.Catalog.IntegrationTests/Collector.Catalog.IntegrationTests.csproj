@@ -17,7 +17,7 @@
   </ItemGroup>
 
   <ItemGroup>
-    <ProjectReference Include="..\Collector.Catalog.Testing\Collector.Catalog.Testing.csproj" />
+    <ProjectReference Include="..\Collector.Testing\Collector.Testing.csproj" />
   </ItemGroup>
 
 </Project>

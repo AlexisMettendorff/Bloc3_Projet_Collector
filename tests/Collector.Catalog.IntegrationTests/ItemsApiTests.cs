@@ -4,8 +4,8 @@ using System.Text.Json;
 using System.Text.Json.Serialization;
 using Collector.Catalog.Api.Domain;
 using Collector.Catalog.Api.Features.Items;
-using Collector.Catalog.Testing;
 using Collector.Contracts.Events;
+using Collector.Testing;
 using Microsoft.EntityFrameworkCore;
 
 namespace Collector.Catalog.IntegrationTests;

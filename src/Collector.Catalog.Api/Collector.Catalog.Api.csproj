@@ -7,7 +7,6 @@
 
   <ItemGroup>
     <PackageReference Include="EFCore.NamingConventions" />
-    <PackageReference Include="Microsoft.AspNetCore.Authentication.JwtBearer" />
     <PackageReference Include="Microsoft.AspNetCore.OpenApi" />
     <PackageReference Include="Microsoft.EntityFrameworkCore.Design">
       <PrivateAssets>all</PrivateAssets>
@@ -20,6 +19,7 @@
 
   <ItemGroup>
     <ProjectReference Include="..\Collector.Contracts\Collector.Contracts.csproj" />
+    <ProjectReference Include="..\Collector.ServiceDefaults\Collector.ServiceDefaults.csproj" />
   </ItemGroup>
 
   <ItemGroup>

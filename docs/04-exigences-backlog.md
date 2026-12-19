@@ -247,7 +247,7 @@ Fonctionnalité: Modifier le prix d'un article
     Et il n'apparaît pas dans le catalogue public
 ```
 
-« Émis » signifie que l'événement est écrit dans l'*outbox*, dans la même transaction que le nouveau prix ; sa publication sur RabbitMQ est asynchrone (voir [05-architecture.md](05-architecture.md), §5.5).
+« Émis » signifie que l'événement est écrit dans l'*outbox*, dans la même transaction que le nouveau prix ; sa publication sur RabbitMQ est asynchrone (voir [05-architecture.md](05-architecture.md), §5.5) et vérifiée par les scénarios des US-06 et US-07.
 
 Le dernier scénario a été ajouté pendant le développement : sans lui, un vendeur pouvait **contourner le contrôle automatique** en publiant un article à bas prix, puis en augmentant fortement son prix.
 
@@ -260,16 +260,30 @@ Le dernier scénario a été ajouté pendant le développement : sans lui, un ve
 # language: fr
 Fonctionnalité: Suivre un article
 
+  Contexte:
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
+
   Scénario: Un acheteur suit un article publié
-    Étant donné un utilisateur authentifié avec le rôle "buyer"
-    Quand il suit un article publié
-    Alors l'article figure dans sa liste d'articles suivis
+    Quand "claire" suit l'article
+    Alors l'article figure dans la liste des articles suivis par "claire"
+    Et l'article ne figure pas dans la liste des articles suivis par "david"
+
+  Scénario: Un acheteur arrête de suivre un article
+    Étant donné que l'article est suivi par "claire"
+    Quand "claire" ne suit plus l'article
+    Alors l'article ne figure pas dans la liste des articles suivis par "claire"
 
   Scénario: Suivre un article nécessite d'être authentifié
     Étant donné un visiteur non authentifié
-    Quand il suit un article
+    Quand il suit l'article
     Alors la requête est refusée avec le code 401
+
+  Scénario: Suivre un article est réservé aux acheteurs
+    Quand "bob" suit l'article
+    Alors la requête est refusée avec le code 403
 ```
+
+Suivre un article est idempotent (le suivre deux fois ne crée pas de doublon) et limité à 200 articles par acheteur, pour éviter les abus. Le service Notifications ne vérifie pas l'existence de l'article auprès de Catalog. Ce serait un appel synchrone entre services, donc un couplage. Suivre un identifiant inconnu est simplement sans effet.
 
 ### US-06 — Être notifié d'un changement de prix
 
@@ -280,21 +294,28 @@ Fonctionnalité: Suivre un article
 # language: fr
 Fonctionnalité: Notification de changement de prix
 
+  Contexte:
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
+
   Scénario: Les acheteurs qui suivent l'article sont notifiés
-    Étant donné un article suivi par les acheteurs "claire" et "david"
-    Quand le vendeur change le prix de l'article de 120,00 € à 95,00 €
-    Alors "claire" et "david" reçoivent une notification indiquant le nouveau prix de 95,00 €
+    Étant donné que l'article est suivi par "claire" et "david"
+    Quand "alice" modifie le prix à 95,00 €
+    Alors "claire" et "david" reçoivent une notification indiquant le passage de 120,00 € à 95,00 €
 
   Scénario: Un acheteur qui ne suit pas l'article n'est pas notifié
-    Étant donné un article suivi par "claire" uniquement
-    Quand le vendeur change le prix de l'article
-    Alors "emma" ne reçoit aucune notification
+    Étant donné que l'article est suivi par "claire"
+    Quand "alice" modifie le prix à 95,00 €
+    Alors "claire" reçoit une notification indiquant le passage de 120,00 € à 95,00 €
+    Mais "emma" ne reçoit aucune notification
 
   Scénario: Un événement reçu deux fois ne produit qu'une notification
-    Étant donné un événement de changement de prix déjà traité
+    Étant donné que l'article est suivi par "claire"
+    Et que "alice" a modifié le prix à 95,00 €
     Quand le même événement est reçu une seconde fois
-    Alors aucune notification supplémentaire n'est créée
+    Alors "claire" n'a reçu qu'une seule notification
 ```
+
+Ces scénarios traversent toute la chaîne réelle : API Catalog → *outbox* → RabbitMQ → consommateur Notifications → API Notifications. Le vendeur qui suit son propre article n'est pas notifié de ses propres changements.
 
 ### US-07 — Transmettre les changements de prix à l'anti-fraude
 
@@ -306,18 +327,22 @@ Fonctionnalité: Notification de changement de prix
 Fonctionnalité: Transmission des changements de prix à l'anti-fraude
 
   Scénario: Le composant anti-fraude reçoit chaque changement de prix
-    Quand le vendeur change le prix d'un article
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
+    Quand "alice" modifie le prix à 95,00 €
     Alors le composant anti-fraude reçoit l'événement sur sa propre file
     Et l'événement contient l'article, le vendeur, l'ancien et le nouveau prix et la date
 
   Scénario: Une panne de l'anti-fraude n'empêche pas la modification du prix
     Étant donné que le composant anti-fraude est indisponible
-    Quand le vendeur change le prix d'un article
-    Alors le changement de prix est enregistré
+    Et un article publié au prix de 120,00 € appartenant au vendeur "alice"
+    Quand "alice" modifie le prix à 95,00 €
+    Alors le prix de l'article est de 95,00 €
     Et l'événement reste en attente dans la file de l'anti-fraude jusqu'à son retour
 ```
 
-## 4.5 Contrat d'API (service Catalog)
+Le composant anti-fraude n'existe pas encore (développé en interne ou acheté). Il est représenté par sa file durable `fraud.item-price-changed` et par son compte RabbitMQ, qui ne peut lire que cette file. Les tests lisent l'événement avec ce compte.
+
+## 4.5 Contrat d'API (services Catalog et Notifications)
 
 | Service | Méthode | Route | Rôle requis | US |
 |---|---|---|---|---|
@@ -328,7 +353,8 @@ Fonctionnalité: Transmission des changements de prix à l'anti-fraude
 | Catalog | `PATCH` | `/api/items/{id}/price` | `seller` (propriétaire) | US-04 |
 | Catalog | `GET` | `/api/items/{id}/price-history` | `seller` (propriétaire) | US-04 |
 | Notifications | `PUT` / `DELETE` | `/api/subscriptions/items/{id}` | `buyer` | US-05 |
-| Notifications | `GET` | `/api/me/notifications` | `buyer` | US-06 |
+| Notifications | `GET` | `/api/me/subscriptions` | `buyer` | US-05 |
+| Notifications | `GET` | `/api/me/notifications?page={n}&pageSize={n}` | `buyer` | US-06 |
 
 Les abonnements appartiennent au service Notifications : suivre un article est une préférence de notification, au même titre que les centres d'intérêt (EF-11).
 
@@ -342,10 +368,12 @@ Paiement et commandes (le calcul de la commission est implémenté, l'encaisseme
 
 | US | Règles | Tests d'acceptation | Tests unitaires principaux |
 |---|---|---|---|
-| US-01 | RG-12 | [`US01_ConsulterCatalogue.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US01_ConsulterCatalogue.feature) (4 scénarios) | — |
-| US-02 | RG-01 à RG-06, RG-09 | [`US02_MettreEnVente.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US02_MettreEnVente.feature) (10) | `CreateItemValidatorTests`, `CommissionTests` |
-| US-03 | RG-07, RG-08 | [`US03_ControleAutomatique.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US03_ControleAutomatique.feature) (5) | `ContactInfoDetectorTests`, `ItemTests` |
-| US-04 | RG-03, RG-08, RG-10, RG-11 | [`US04_ModifierPrix.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US04_ModifierPrix.feature) (5) | `ItemTests` (transitions, historique, événement) |
-| US-05 | — | `SuivreArticle.feature` | — |
-| US-06 | — | `NotificationPrix.feature` | Idempotence du consommateur |
-| US-07 | — | `TransmissionAntiFraude.feature` | — |
+| US-01 | RG-12 | [`US01_ConsulterCatalogue.feature`](../tests/Collector.AcceptanceTests/Features/US01_ConsulterCatalogue.feature) (4 scénarios) | — |
+| US-02 | RG-01 à RG-06, RG-09 | [`US02_MettreEnVente.feature`](../tests/Collector.AcceptanceTests/Features/US02_MettreEnVente.feature) (10) | `CreateItemValidatorTests`, `CommissionTests` |
+| US-03 | RG-07, RG-08 | [`US03_ControleAutomatique.feature`](../tests/Collector.AcceptanceTests/Features/US03_ControleAutomatique.feature) (5) | `ContactInfoDetectorTests`, `ItemTests` |
+| US-04 | RG-03, RG-08, RG-10, RG-11 | [`US04_ModifierPrix.feature`](../tests/Collector.AcceptanceTests/Features/US04_ModifierPrix.feature) (5) | `ItemTests` (transitions, historique, événement) |
+| US-05 | — | [`US05_SuivreArticle.feature`](../tests/Collector.AcceptanceTests/Features/US05_SuivreArticle.feature) (4) | `SubscriptionsApiTests` (intégration : idempotence, limite, rôles) |
+| US-06 | RG-11 | [`US06_NotificationPrix.feature`](../tests/Collector.AcceptanceTests/Features/US06_NotificationPrix.feature) (3) | `PriceChangedConsumerTests` (intégration : idempotence, *dead-letter*, compatibilité de schéma) |
+| US-07 | RG-11 | [`US07_TransmissionAntiFraude.feature`](../tests/Collector.AcceptanceTests/Features/US07_TransmissionAntiFraude.feature) (2) | `OutboxPublishingTests` (intégration : publication, broker indisponible, droits AMQP) |
+
+Les tests d'acceptation sont exécutés de bout en bout contre les deux services, PostgreSQL et RabbitMQ réels : **33 scénarios** au total.
