@@ -104,8 +104,9 @@ il ne serait pas suivi dans la durée.
 | 2. Note de maintenabilité / ratio de dette | _à mesurer_ | A / ≤ 5 % | | |
 | 2. Duplication | _à mesurer_ | < 3 % | | |
 | 3. Vulnérabilités critiques/hautes | _à mesurer_ | 0 | | |
-| 4. p95 lecture / écriture | _à mesurer_ | < 300 / 500 ms | | |
-| 4. Taux d'erreur sous charge | _à mesurer_ | < 1 % | | |
+| 4. p95 lecture (navigation catalogue, Minikube, 130 req/s pendant 5 min, 19/12/2026) | **3,7 ms** (p99 : 5,1 ms ; 39 063 requêtes) ; l'HPA est passé de 2 à 5 réplicas | < 300 ms | ✅ | La requête CPU (100 m) est sous-dimensionnée : l'HPA atteint son maximum dès 65 req/s par pod, alors que la latence ne se dégrade pas. Calibrer la requête sur la consommation mesurée et ajouter une métrique de débit. Détail : [docs/07 § 7.4](07-deploiement-montee-en-charge.md#74-montée-en-charge-hpa) |
+| 4. p95 écriture | _à mesurer_ | < 500 ms | | Le scénario mixte (20 % d'écritures authentifiées) demande de générer des jetons Keycloak pendant le test ; il est prévu avec la campagne de charge complète. Une écriture isolée (première requête après démarrage) a été tracée à 1,1 s, dont l'essentiel en ouvertures de connexions |
+| 4. Taux d'erreur sous charge | **0 %** (0 sur 39 063, puis 0 sur 39 121) | < 1 % | ✅ | Aucune erreur pendant l'ajout ni le retrait de pods par l'HPA |
 
 ## 1.6 Indicateurs complémentaires de pilotage (non retenus comme indicateurs qualité)
 

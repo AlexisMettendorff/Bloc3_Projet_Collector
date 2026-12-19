@@ -1,0 +1,29 @@
+# RabbitMQ 4.3 géré par le RabbitMQ Cluster Operator (validé en bac à sable, E3 : 3 nœuds, 0 perte).
+# Dimensionnement Minikube : 1 nœud. Cible production : 3 nœuds (files quorum répliquées).
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: rabbitmq
+  namespace: messaging
+spec:
+  replicas: 1
+  image: rabbitmq:4.3.4-management
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 512Mi }
+  persistence:
+    storage: 1Gi
+  rabbitmq:
+    additionalConfig: |
+      default_queue_type = quorum
+      # Métriques par file (étiquettes queue et vhost) plutôt qu'agrégées : quelques files seulement ici
+      prometheus.return_per_object_metrics = true
+  override:
+    statefulSet:
+      spec:
+        template:
+          metadata:
+            annotations:
+              # Plugin rabbitmq_prometheus (activé par l'opérateur) : profondeur des files, débits
+              prometheus.io/scrape: "true"
+              prometheus.io/port: "15692"

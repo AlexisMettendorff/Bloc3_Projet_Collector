@@ -1,7 +1,9 @@
+using System.Diagnostics;
 using System.Globalization;
 using System.Text;
 using Collector.Contracts.Events;
 using Collector.ServiceDefaults.Messaging;
+using Collector.ServiceDefaults.Observability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
 using RabbitMQ.Client;
@@ -45,6 +47,7 @@ internal sealed partial class OutboxPublisher(
     RabbitMqConnectionProvider rabbitMq,
     IOptions<OutboxOptions> options,
     TimeProvider clock,
+    CatalogTelemetry telemetry,
     ILogger<OutboxPublisher> logger) : BackgroundService
 {
     private const string AppId = "collector-catalog";
@@ -119,6 +122,13 @@ internal sealed partial class OutboxPublisher(
             var channel = await GetChannelAsync(ct);
             foreach (var message in batch)
             {
+                // Rattache la publication à la trace de la requête d'origine ; le client RabbitMQ crée ensuite
+                // son activité de publication et propage le contexte dans les en-têtes du message
+                using var activity = CatalogTelemetry.ActivitySource.StartActivity(
+                    "outbox publish", ActivityKind.Internal, ObservabilityExtensions.ParentFrom(message.TraceParent));
+                activity?.SetTag("messaging.message.id", message.Id.ToString());
+                activity?.SetTag("collector.outbox.attempts", message.Attempts);
+
                 await channel.BasicPublishAsync(
                     CatalogEvents.Exchange,
                     message.RoutingKey,
@@ -126,12 +136,15 @@ internal sealed partial class OutboxPublisher(
                     BuildProperties(message),
                     Encoding.UTF8.GetBytes(message.Payload),
                     ct);
-                message.MarkPublished(clock.GetUtcNow());
+                var now = clock.GetUtcNow();
+                message.MarkPublished(now);
+                telemetry.OutboxPublished(message.Type, now - message.OccurredAt);
                 published++;
             }
         }
         catch when (published < batch.Count)
         {
+            telemetry.OutboxFailed();
             // Enregistre ce qui a été publié et compte l'échec, puis laisse la boucle appliquer l'attente
             batch[published].RecordFailedAttempt();
             await db.SaveChangesAsync(CancellationToken.None);

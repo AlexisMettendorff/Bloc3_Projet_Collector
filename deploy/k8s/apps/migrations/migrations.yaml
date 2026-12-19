@@ -1,0 +1,96 @@
+# Migrations EF Core : un Job par service, exécuté par deploy.ps1 AVANT le déploiement des réplicas
+# (plusieurs réplicas qui migrent au démarrage entreraient en concurrence). Même image que le service,
+# lancée avec --migrate-only. Un Job étant immuable, deploy.ps1 supprime l'exécution précédente.
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: catalog-migrate
+  namespace: collector
+  labels: { app.kubernetes.io/name: catalog-migrate, app.kubernetes.io/part-of: collector }
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: catalog-migrate, app.kubernetes.io/part-of: collector }
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: collector/catalog-api:0.2.1
+          imagePullPolicy: IfNotPresent
+          args: ["--migrate-only"]
+          env:
+            - { name: ASPNETCORE_ENVIRONMENT, value: Production }
+            - { name: Logging__Console__FormatterName, value: json }
+            - name: DB_USER
+              valueFrom: { secretKeyRef: { name: catalog-db, key: username } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: catalog-db, key: password } }
+            - name: ConnectionStrings__Catalog
+              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: notifications-migrate
+  namespace: collector
+  labels: { app.kubernetes.io/name: notifications-migrate, app.kubernetes.io/part-of: collector }
+spec:
+  backoffLimit: 4
+  ttlSecondsAfterFinished: 3600
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: notifications-migrate, app.kubernetes.io/part-of: collector }
+    spec:
+      restartPolicy: OnFailure
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 1654
+        runAsGroup: 1654
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: migrate
+          image: collector/notifications-api:0.2.1
+          imagePullPolicy: IfNotPresent
+          args: ["--migrate-only"]
+          env:
+            - { name: ASPNETCORE_ENVIRONMENT, value: Production }
+            - { name: Logging__Console__FormatterName, value: json }
+            - name: DB_USER
+              valueFrom: { secretKeyRef: { name: notifications-db, key: username } }
+            - name: DB_PASSWORD
+              valueFrom: { secretKeyRef: { name: notifications-db, key: password } }
+            - name: ConnectionStrings__Notifications
+              value: "Host=pg-rw.data.svc;Port=5432;Database=notifications;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require"
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi }
+            limits: { cpu: 500m, memory: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }

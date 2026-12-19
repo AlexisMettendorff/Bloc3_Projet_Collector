@@ -1,0 +1,216 @@
+# Isolation réseau (Calico) : tout flux entrant est refusé par défaut dans chaque namespace applicatif,
+# puis seuls les flux nécessaires sont ouverts (validé en bac à sable, E4).
+# Limite assumée du POC : flux sortants non restreints (cible : politiques egress + règles DNS).
+
+# ---------- collector : services applicatifs ----------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress, namespace: collector }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Seul Traefik (namespace ingress) atteint les API
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-from-ingress, namespace: collector }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/part-of: collector }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress }
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# ---------- data : PostgreSQL ----------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress, namespace: data }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-pg-intra-cluster, namespace: data }
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { cnpg.io/cluster: pg }
+      ports:
+        - { port: 5432, protocol: TCP }
+        - { port: 8000, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-cnpg-operator, namespace: data }
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: cnpg-system }
+      ports:
+        - { port: 8000, protocol: TCP }
+---
+# Services applicatifs et Keycloak : port PostgreSQL uniquement
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-clients-to-postgres, namespace: data }
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: collector }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: identity }
+      ports:
+        - { port: 5432, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-prometheus, namespace: data }
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+      ports:
+        - { port: 9187, protocol: TCP }
+---
+# ---------- messaging : RabbitMQ ----------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress, namespace: messaging }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-rabbitmq-intra-cluster, namespace: messaging }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: rabbitmq }
+---
+# Les opérateurs (rabbitmq-system) administrent le cluster par l'API de gestion
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-operators, namespace: messaging }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: rabbitmq-system }
+      ports:
+        - { port: 15672, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-amqp-from-apps, namespace: messaging }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: collector }
+      ports:
+        - { port: 5672, protocol: TCP }
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-prometheus, namespace: messaging }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: observability }
+      ports:
+        - { port: 15692, protocol: TCP }
+---
+# ---------- identity : Keycloak ----------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress, namespace: identity }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Pages de connexion via Traefik ; métadonnées OIDC et clés publiques (JWKS) pour les services
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-keycloak-clients, namespace: identity }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: keycloak }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress }
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: collector }
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# ---------- observability ----------
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: default-deny-ingress, namespace: observability }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-intra-namespace, namespace: observability }
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector: {}
+---
+# Les services envoient leur télémétrie (OTLP) au Collector
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-otlp-from-apps, namespace: observability }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: opentelemetry-collector }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: collector }
+      ports:
+        - { port: 4317, protocol: TCP }
+        - { port: 4318, protocol: TCP }

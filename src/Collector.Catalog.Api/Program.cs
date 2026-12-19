@@ -5,6 +5,7 @@ using Collector.Catalog.Api.Infrastructure;
 using Collector.Catalog.Api.Infrastructure.Outbox;
 using Collector.ServiceDefaults.Hosting;
 using Collector.ServiceDefaults.Messaging;
+using Collector.ServiceDefaults.Observability;
 using Collector.ServiceDefaults.Security;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
@@ -15,6 +16,10 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<CatalogDbContext>(o => o
     .UseNpgsql(builder.Configuration.GetConnectionString("Catalog"))
     .UseSnakeCaseNamingConvention());
+
+// --- Observabilité : traces et métriques OpenTelemetry (export OTLP si configuré) ---
+builder.AddCollectorObservability(CatalogTelemetry.Name, CatalogTelemetry.Name);
+builder.Services.AddSingleton<CatalogTelemetry>();
 
 // --- Messagerie : publication des événements de l'outbox sur RabbitMQ (tâche de fond) ---
 builder.Services.AddCollectorRabbitMq();
@@ -54,10 +59,16 @@ app.MapCollectorHealthChecks();
 app.MapCategoryEndpoints();
 app.MapItemEndpoints();
 
-if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+// Migrations : au démarrage en développement ; en Kubernetes, par un Job unique (--migrate-only)
+// exécuté avant le déploiement, pour éviter que plusieurs réplicas migrent en même temps
+var migrateOnly = args.Contains("--migrate-only");
+if (migrateOnly || app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
 {
     await using var scope = app.Services.CreateAsyncScope();
     await scope.ServiceProvider.GetRequiredService<CatalogDbContext>().Database.MigrateAsync();
 }
 
-await app.RunAsync();
+if (!migrateOnly)
+{
+    await app.RunAsync();
+}

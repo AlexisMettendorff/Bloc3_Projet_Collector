@@ -1,0 +1,71 @@
+# PostgreSQL 18 géré par CloudNativePG (validé en bac à sable, E2) : une base et un utilisateur par service.
+# Mots de passe : Secrets générés par deploy.ps1 (jamais versionnés).
+#
+# Dimensionnement Minikube : 2 instances (primaire + réplica). Cible production : 3 instances réparties sur
+# 3 zones avec "dataDurability: required" (RPO = 0, mesuré en E2). Avec 2 instances, "preferred" évite de
+# bloquer les écritures pendant le redémarrage de l'unique réplica.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg
+  namespace: data
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: preferred
+  affinity:
+    enablePodAntiAffinity: false
+  storage:
+    size: 1Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  # Métriques de l'exporteur intégré (port 9187), collectées par Prometheus
+  inheritedMetadata:
+    annotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "9187"
+  bootstrap:
+    initdb:
+      database: catalog
+      owner: catalog_app
+      secret:
+        name: catalog-db-credentials
+  managed:
+    roles:
+      - name: notifications_app
+        ensure: present
+        login: true
+        passwordSecret:
+          name: notifications-db-credentials
+      - name: keycloak
+        ensure: present
+        login: true
+        passwordSecret:
+          name: keycloak-db-credentials
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: notifications
+  namespace: data
+spec:
+  name: notifications
+  owner: notifications_app
+  cluster:
+    name: pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: keycloak
+  namespace: data
+spec:
+  name: keycloak
+  owner: keycloak
+  cluster:
+    name: pg

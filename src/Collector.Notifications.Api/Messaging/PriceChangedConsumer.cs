@@ -34,6 +34,7 @@ public sealed class ConsumerOptions
 internal sealed partial class PriceChangedConsumer(
     RabbitMqConnectionProvider rabbitMq,
     IServiceScopeFactory scopeFactory,
+    NotificationsTelemetry telemetry,
     IOptions<ConsumerOptions> options,
     ILogger<PriceChangedConsumer> logger) : BackgroundService
 {
@@ -88,6 +89,7 @@ internal sealed partial class PriceChangedConsumer(
     {
         if (!Guid.TryParse(delivery.BasicProperties.MessageId, out var messageId) || !TryRead(delivery.Body, out var @event))
         {
+            telemetry.MessageConsumed("rejected");
             LogRejected(delivery.BasicProperties.MessageId ?? "(aucun)");
             await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false);
             return;
@@ -102,6 +104,7 @@ internal sealed partial class PriceChangedConsumer(
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
+            telemetry.MessageConsumed("failed");
             LogHandlingFailed(ex, messageId, delivery.Redelivered);
             if (channel.IsOpen)
             {

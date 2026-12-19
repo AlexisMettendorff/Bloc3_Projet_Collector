@@ -100,6 +100,7 @@ public static class ItemEndpoints
         CatalogDbContext db,
         ClaimsPrincipal user,
         TimeProvider clock,
+        CatalogTelemetry telemetry,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
@@ -131,6 +132,7 @@ public static class ItemEndpoints
         db.Items.Add(item);
         await db.SaveChangesAsync(ct);
 
+        telemetry.ItemSubmitted(item.Status);
         loggerFactory.CreateLogger(typeof(ItemEndpoints)).LogItemSubmitted(item.Id, item.Status);
         return TypedResults.Created($"/api/items/{item.Id}", ItemDetails.From(item, forOwner: true));
     }
@@ -142,6 +144,7 @@ public static class ItemEndpoints
         CatalogDbContext db,
         ClaimsPrincipal user,
         TimeProvider clock,
+        CatalogTelemetry telemetry,
         ILoggerFactory loggerFactory,
         CancellationToken ct)
     {
@@ -187,6 +190,7 @@ public static class ItemEndpoints
             return TypedResults.Conflict("L'article a été modifié entre-temps, rechargez-le puis réessayez.");
         }
 
+        telemetry.PriceChanged();
         loggerFactory.CreateLogger(typeof(ItemEndpoints)).LogPriceChanged(item.Id, result.Event.OldPrice, result.Event.NewPrice);
         return TypedResults.Ok(ItemDetails.From(item, forOwner: true));
     }

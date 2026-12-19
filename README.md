@@ -57,13 +57,25 @@ dotnet reportgenerator "-reports:TestResults/**/coverage.cobertura.xml" "-target
 | `Collector.Notifications.IntegrationTests` | Intégration : abonnements, consommateur RabbitMQ (idempotence, *dead-letter*), droits AMQP | WebApplicationFactory, Testcontainers |
 | `Collector.AcceptanceTests` | Acceptation de bout en bout (critères Gherkin des US-01 à US-07) | Reqnroll |
 | `Collector.Testing` | Infrastructure partagée : APIs en mémoire, conteneurs, jetons JWT de test | — |
+| `load-tests/` | Charge et élasticité (HPA), exécuté dans le cluster | k6 |
+
+## Déploiement Kubernetes (Minikube)
+
+```powershell
+minikube start -p collector-sandbox --driver=docker --cni=calico --cpus=4 --memory=6144 --addons=metrics-server
+./deploy/k8s/deploy.ps1 -BuildImages      # plateforme, observabilité, données, Keycloak, migrations, services
+./load-tests/run-load-test.ps1            # test de charge k6 + suivi de l'autoscaling
+```
+
+Détails, accès (Traefik, Grafana, Jaeger) et écarts avec la production : [deploy/k8s/README.md](deploy/k8s/README.md).
+Mesures : [docs/07-deploiement-montee-en-charge.md](docs/07-deploiement-montee-en-charge.md).
 
 ## Structure
 
 ```
 src/
   Collector.Contracts/              Événements partagés entre services (ItemPriceChanged, CatalogEvents)
-  Collector.ServiceDefaults/        Socle commun : authentification Keycloak, sondes, Problem Details, connexion RabbitMQ
+  Collector.ServiceDefaults/        Socle commun : authentification Keycloak, sondes, Problem Details, RabbitMQ, OpenTelemetry
   Collector.Catalog.Api/            Service Catalog
     Domain/                         Règles métier (Item, Category, Commission, ContactInfoDetector)
     Features/                       Endpoints (minimal APIs) par fonctionnalité
@@ -75,6 +87,6 @@ src/
 tests/                              Tests unitaires, d'intégration, d'acceptation + infrastructure partagée
 deploy/                             Keycloak (realm), RabbitMQ (topologie), environnement local, Kubernetes
 sandbox/                            Expérimentation des plateformes (voir docs/06)
-load-tests/                         Tests de charge
+load-tests/                         Tests de charge k6 et leur exécution dans le cluster
 docs/                               Livrables (processus, architecture, expérimentation, remédiation)
 ```

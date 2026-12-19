@@ -69,6 +69,8 @@ public sealed class CatalogDbContext(DbContextOptions<CatalogDbContext> options)
             e.Property(m => m.Type).HasMaxLength(100);
             e.Property(m => m.RoutingKey).HasMaxLength(100);
             e.Property(m => m.Payload).HasColumnType("jsonb");
+            // traceparent W3C : 55 caractères (version, trace-id, span-id, options)
+            e.Property(m => m.TraceParent).HasMaxLength(55);
             // Index partiel : seuls les messages non publiés sont recherchés par la tâche de publication
             e.HasIndex(m => m.OccurredAt).HasFilter("published_at IS NULL");
         });

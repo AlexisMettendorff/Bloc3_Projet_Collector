@@ -1,0 +1,33 @@
+# Prometheus (chart prometheus-community/prometheus 31.3.1) : serveur seul + kube-state-metrics.
+# Collecte par annotations de pods (prometheus.io/scrape) : OpenTelemetry Collector (métriques des services),
+# PostgreSQL (exporteur CloudNativePG), RabbitMQ (plugin prometheus), Traefik ; cAdvisor pour le CPU et la mémoire des pods.
+alertmanager:
+  enabled: false
+prometheus-pushgateway:
+  enabled: false
+prometheus-node-exporter:
+  enabled: false
+kube-state-metrics:
+  enabled: true
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 96Mi }
+
+server:
+  fullnameOverride: prometheus
+  retention: 2d
+  global:
+    scrape_interval: 15s
+    evaluation_interval: 15s
+  persistentVolume:
+    enabled: true
+    size: 2Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 768Mi }
+
+configmapReload:
+  prometheus:
+    resources:
+      requests: { cpu: 5m, memory: 16Mi }
+      limits: { memory: 32Mi }

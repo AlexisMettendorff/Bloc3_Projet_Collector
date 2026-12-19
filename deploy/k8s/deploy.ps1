@@ -1,0 +1,256 @@
+﻿<#
+.SYNOPSIS
+  Déploie le POC Collector.shop sur le cluster Minikube "collector-sandbox" (idempotent : relançable à volonté).
+
+.DESCRIPTION
+  1. Plateforme : cert-manager, Traefik, CloudNativePG, opérateurs RabbitMQ (versions épinglées).
+  2. Observabilité : Prometheus, Grafana, OpenTelemetry Collector, Jaeger.
+  3. Secrets : générés aléatoirement s'ils n'existent pas (jamais versionnés), recopiés dans chaque namespace qui en a besoin.
+  4. Données et messagerie : PostgreSQL (CNPG), RabbitMQ et sa topologie (vhost, exchanges, files, utilisateurs).
+  5. Keycloak (realm importé depuis deploy/keycloak/collector-realm.json).
+  6. Migrations EF Core (Jobs), puis services applicatifs, Ingress et NetworkPolicies.
+
+.EXAMPLE
+  # Depuis la racine du dépôt, cluster déjà démarré (voir deploy/k8s/README.md) :
+  ./deploy/k8s/deploy.ps1 -BuildImages
+#>
+[CmdletBinding()]
+param(
+    [string] $ClusterProfile = 'collector-sandbox',
+    [string] $Version = '0.2.1',
+    # Reconstruit les images avec le Docker de l'hôte avant de les charger dans Minikube
+    [switch] $BuildImages,
+    # Ne réinstalle pas les charts de plateforme et d'observabilité
+    [switch] $SkipPlatform
+)
+
+$ErrorActionPreference = 'Stop'
+Set-StrictMode -Version Latest
+
+$root = (Resolve-Path (Join-Path $PSScriptRoot '..\..')).Path
+$k8s = $PSScriptRoot
+
+$kubectl = (Get-Command kubectl -ErrorAction SilentlyContinue).Source
+if (-not $kubectl) {
+    $kubectl = Join-Path $env:USERPROFILE '.minikube\cache\windows\amd64\v1.35.0\kubectl.exe'
+}
+
+function Write-Step([string] $message) {
+    Write-Host ''
+    Write-Host "==> $message" -ForegroundColor Cyan
+}
+
+# Exécute une commande native et s'arrête si elle échoue. Fonction simple (sans param) : les options
+# comme -n ou -f sont transmises telles quelles à la commande au lieu d'être interprétées par PowerShell.
+function Invoke-Native {
+    $exe, $rest = $args
+    & $exe @rest
+    if ($LASTEXITCODE -ne 0) { throw "Échec ($LASTEXITCODE) : $exe $($rest -join ' ')" }
+}
+
+function Invoke-Kubectl { Invoke-Native $kubectl @args }
+function Invoke-Helm { Invoke-Native helm @args }
+
+# Applique un manifest fourni sous forme de texte (ASCII uniquement : secrets, objets simples)
+function Set-Manifest([string] $yaml) {
+    $yaml | & $kubectl apply -f -
+    if ($LASTEXITCODE -ne 0) { throw 'kubectl apply a échoué' }
+}
+
+# Crée (ou remplace) une ConfigMap à partir d'un fichier, sans transiter par le pipeline PowerShell
+# (Windows PowerShell 5.1 réencoderait les caractères accentués).
+function Set-ConfigMapFromFile([string] $name, [string] $namespace, [string] $key, [string] $path) {
+    Invoke-Kubectl delete configmap $name -n $namespace --ignore-not-found
+    Invoke-Kubectl create configmap $name -n $namespace "--from-file=$key=$path"
+}
+
+function New-Password([int] $length = 32) {
+    $alphabet = 'ABCDEFGHJKLMNPQRSTUVWXYZabcdefghijkmnopqrstuvwxyz23456789'.ToCharArray()
+    $bytes = New-Object byte[] $length
+    $rng = [System.Security.Cryptography.RandomNumberGenerator]::Create()
+    try { $rng.GetBytes($bytes) } finally { $rng.Dispose() }
+    -join ($bytes | ForEach-Object { $alphabet[$_ % $alphabet.Length] })
+}
+
+function Get-SecretValue([string] $name, [string] $namespace, [string] $key) {
+    $exists = & $kubectl get secret $name -n $namespace --ignore-not-found -o name
+    if (-not $exists) { return $null }
+    $encoded = & $kubectl get secret $name -n $namespace -o "jsonpath={.data.$key}"
+    if (-not $encoded) { return $null }
+    [Text.Encoding]::UTF8.GetString([Convert]::FromBase64String($encoded))
+}
+
+# Un identifiant partagé entre plusieurs namespaces (ex. mot de passe PostgreSQL : côté CNPG dans "data",
+# côté application dans "collector"). La première copie trouvée fait foi ; sinon un mot de passe est généré.
+function Set-SharedCredential {
+    param([string] $username, [object[]] $targets)
+    $password = $null
+    foreach ($t in $targets) {
+        $password = Get-SecretValue $t.Name $t.Namespace 'password'
+        if ($password) { break }
+    }
+    if (-not $password) { $password = New-Password }
+
+    foreach ($t in $targets) {
+        $type = if ($t.ContainsKey('Type')) { $t.Type } else { 'Opaque' }
+        # Le Topology Operator RabbitMQ n'importe que les Secrets qui portent son label
+        $labels = 'app.kubernetes.io/managed-by: deploy.ps1'
+        if ($t.Namespace -eq 'messaging') { $labels += ', rabbitmq.com/topology-operator: "true"' }
+        Set-Manifest @"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: $($t.Name)
+  namespace: $($t.Namespace)
+  labels: { $labels }
+type: $type
+stringData:
+  username: "$username"
+  password: "$password"
+"@
+    }
+}
+
+# ---------------------------------------------------------------------------------------------------------
+Write-Step "Contexte kubectl : $ClusterProfile"
+Invoke-Native minikube -p $ClusterProfile status | Out-Null
+Invoke-Kubectl config use-context $ClusterProfile
+
+if (-not $SkipPlatform) {
+    Write-Step 'Dépôts Helm'
+    $repos = @{
+        'jetstack'             = 'https://charts.jetstack.io'
+        'traefik'              = 'https://traefik.github.io/charts'
+        'cnpg'                 = 'https://cloudnative-pg.github.io/charts'
+        'prometheus-community' = 'https://prometheus-community.github.io/helm-charts'
+        'grafana'              = 'https://grafana.github.io/helm-charts'
+        'open-telemetry'       = 'https://open-telemetry.github.io/opentelemetry-helm-charts'
+    }
+    foreach ($name in $repos.Keys) { Invoke-Helm repo add $name $repos[$name] --force-update | Out-Null }
+    Invoke-Helm repo update | Out-Null
+
+    Write-Step 'Plateforme : cert-manager, Traefik, CloudNativePG, opérateurs RabbitMQ'
+    Invoke-Helm upgrade --install cert-manager jetstack/cert-manager --version v1.22.0 `
+        -n cert-manager --create-namespace --set crds.enabled=true --wait
+    Invoke-Helm upgrade --install traefik traefik/traefik --version 43.3.1 `
+        -n ingress --create-namespace -f "$k8s\platform\traefik-values.yaml" --wait
+    Invoke-Helm upgrade --install cnpg cnpg/cloudnative-pg --version 0.30.0 `
+        -n cnpg-system --create-namespace --wait
+    Invoke-Kubectl apply -f https://github.com/rabbitmq/cluster-operator/releases/download/v2.23.3/cluster-operator.yml
+    Invoke-Kubectl apply -f https://github.com/rabbitmq/messaging-topology-operator/releases/download/v1.20.6/messaging-topology-operator-with-certmanager.yaml
+    Invoke-Kubectl rollout status deployment/rabbitmq-cluster-operator -n rabbitmq-system --timeout=300s
+    Invoke-Kubectl rollout status deployment/messaging-topology-operator -n rabbitmq-system --timeout=300s
+
+    Write-Step 'Autorité de certification interne et politique TLS'
+    Invoke-Kubectl apply -f "$k8s\platform\cert-issuers.yaml"
+    Invoke-Kubectl wait certificate/collector-sandbox-ca -n cert-manager --for=condition=Ready --timeout=120s
+    Invoke-Kubectl apply -f "$k8s\platform\tls-options.yaml"
+}
+
+Write-Step 'Namespaces (Pod Security Admission)'
+Invoke-Kubectl apply -f "$k8s\apps\00-namespaces.yaml"
+
+Write-Step 'Secrets (générés s''ils n''existent pas)'
+Set-SharedCredential 'catalog_app' @(
+    @{ Name = 'catalog-db-credentials'; Namespace = 'data'; Type = 'kubernetes.io/basic-auth' },
+    @{ Name = 'catalog-db'; Namespace = 'collector' })
+Set-SharedCredential 'notifications_app' @(
+    @{ Name = 'notifications-db-credentials'; Namespace = 'data'; Type = 'kubernetes.io/basic-auth' },
+    @{ Name = 'notifications-db'; Namespace = 'collector' })
+Set-SharedCredential 'keycloak' @(
+    @{ Name = 'keycloak-db-credentials'; Namespace = 'data'; Type = 'kubernetes.io/basic-auth' },
+    @{ Name = 'keycloak-db'; Namespace = 'identity' })
+Set-SharedCredential 'catalog' @(
+    @{ Name = 'catalog-amqp-credentials'; Namespace = 'messaging' },
+    @{ Name = 'catalog-amqp'; Namespace = 'collector' })
+Set-SharedCredential 'notifications' @(
+    @{ Name = 'notifications-amqp-credentials'; Namespace = 'messaging' },
+    @{ Name = 'notifications-amqp'; Namespace = 'collector' })
+Set-SharedCredential 'fraud' @(
+    @{ Name = 'fraud-amqp-credentials'; Namespace = 'messaging' })
+Set-SharedCredential 'admin' @(
+    @{ Name = 'keycloak-admin'; Namespace = 'identity' })
+
+$grafanaPassword = Get-SecretValue 'grafana-admin' 'observability' 'admin-password'
+if (-not $grafanaPassword) { $grafanaPassword = New-Password }
+Set-Manifest @"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: grafana-admin
+  namespace: observability
+  labels: { app.kubernetes.io/managed-by: deploy.ps1 }
+stringData:
+  admin-user: "admin"
+  admin-password: "$grafanaPassword"
+"@
+
+if (-not $SkipPlatform) {
+    Write-Step 'Observabilité : Jaeger, OpenTelemetry Collector, Prometheus, Grafana'
+    $obs = "$k8s\platform\observability"
+    Invoke-Kubectl apply -f "$obs\jaeger.yaml"
+    Invoke-Helm upgrade --install otel-collector open-telemetry/opentelemetry-collector --version 0.185.0 `
+        -n observability -f "$obs\otel-collector-values.yaml" --wait
+    Invoke-Helm upgrade --install prometheus prometheus-community/prometheus --version 31.3.1 `
+        -n observability -f "$obs\prometheus-values.yaml" --wait
+    Set-ConfigMapFromFile 'grafana-dashboard-collector' 'observability' 'collector-overview.json' "$obs\dashboards\collector-overview.json"
+    Invoke-Helm upgrade --install grafana grafana/grafana --version 10.5.15 `
+        -n observability -f "$obs\grafana-values.yaml" --wait
+    Invoke-Kubectl rollout status deployment/jaeger -n observability --timeout=180s
+}
+
+Write-Step "Images applicatives $Version"
+$images = @(
+    @{ Name = "collector/catalog-api:$Version"; Dockerfile = 'src/Collector.Catalog.Api/Dockerfile' },
+    @{ Name = "collector/notifications-api:$Version"; Dockerfile = 'src/Collector.Notifications.Api/Dockerfile' })
+foreach ($image in $images) {
+    if ($BuildImages) {
+        Invoke-Native docker build -f "$root\$($image.Dockerfile)" -t $image.Name $root
+    }
+    Invoke-Native minikube -p $ClusterProfile image load $image.Name
+}
+
+Write-Step 'Données et messagerie : PostgreSQL (CNPG) et RabbitMQ'
+Invoke-Kubectl apply -f "$k8s\apps\10-postgres.yaml"
+Invoke-Kubectl apply -f "$k8s\apps\11-rabbitmq.yaml"
+Invoke-Kubectl wait cluster.postgresql.cnpg.io/pg -n data --for=condition=Ready --timeout=600s
+Invoke-Kubectl wait database.postgresql.cnpg.io --all -n data '--for=jsonpath={.status.applied}=true' --timeout=180s
+Invoke-Kubectl wait rabbitmqcluster/rabbitmq -n messaging --for=condition=AllReplicasReady --timeout=600s
+Invoke-Kubectl apply -f "$k8s\apps\12-rabbitmq-topology.yaml"
+foreach ($kind in 'vhosts.rabbitmq.com', 'exchanges.rabbitmq.com', 'queues.rabbitmq.com', 'bindings.rabbitmq.com',
+                  'users.rabbitmq.com', 'permissions.rabbitmq.com') {
+    Invoke-Kubectl wait $kind --all -n messaging --for=condition=Ready --timeout=180s
+}
+
+Write-Step 'Identité : Keycloak'
+Set-ConfigMapFromFile 'keycloak-realm' 'identity' 'collector-realm.json' "$root\deploy\keycloak\collector-realm.json"
+Invoke-Kubectl apply -f "$k8s\apps\20-keycloak.yaml"
+Invoke-Kubectl rollout status deployment/keycloak -n identity --timeout=600s
+
+Write-Step 'Migrations EF Core'
+Invoke-Kubectl delete job catalog-migrate notifications-migrate -n collector --ignore-not-found
+Invoke-Kubectl apply -f "$k8s\apps\migrations\migrations.yaml"
+Invoke-Kubectl wait job/catalog-migrate job/notifications-migrate -n collector --for=condition=Complete --timeout=300s
+
+Write-Step 'Services applicatifs, Ingress et politiques réseau'
+Invoke-Kubectl apply -f "$k8s\apps\30-catalog.yaml"
+Invoke-Kubectl apply -f "$k8s\apps\31-notifications.yaml"
+Invoke-Kubectl apply -f "$k8s\apps\40-ingress.yaml"
+Invoke-Kubectl apply -f "$k8s\apps\50-network-policies.yaml"
+# Une image retaguée à l'identique n'entraîne pas de nouveau déploiement : on force le redémarrage
+Invoke-Kubectl rollout restart deployment/catalog-api deployment/notifications-api -n collector
+Invoke-Kubectl rollout status deployment/catalog-api -n collector --timeout=300s
+Invoke-Kubectl rollout status deployment/notifications-api -n collector --timeout=300s
+Invoke-Kubectl wait certificate --all -n collector --for=condition=Ready --timeout=120s
+Invoke-Kubectl wait certificate --all -n identity --for=condition=Ready --timeout=120s
+
+Write-Step 'Déploiement terminé'
+Invoke-Kubectl get pods -A -l 'app.kubernetes.io/part-of=collector'
+Write-Host @"
+
+Accès (dans un autre terminal) :
+  kubectl port-forward -n ingress svc/traefik 8443:443
+  curl.exe --resolve collector.local:8443:127.0.0.1 -k https://collector.local:8443/api/items
+  Grafana : kubectl port-forward -n observability svc/grafana 3000:80   (admin / secret grafana-admin)
+  Jaeger  : kubectl port-forward -n observability svc/jaeger 16686:16686
+"@

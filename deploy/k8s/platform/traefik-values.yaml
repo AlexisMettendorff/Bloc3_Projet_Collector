@@ -1,0 +1,42 @@
+# Traefik 3.x (chart traefik/traefik 43.3.1) - Ingress du cluster, validé en bac à sable (E1).
+# Redirection HTTP -> HTTPS permanente sur l'entrypoint web.
+ports:
+  web:
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+# Minikube : accès par kubectl port-forward (pas de LoadBalancer sans « minikube tunnel »).
+# En production (AKS) : service LoadBalancer derrière Azure Front Door / WAF.
+service:
+  spec:
+    type: ClusterIP
+
+providers:
+  kubernetesIngress:
+    enabled: true
+  kubernetesCRD:
+    enabled: true
+
+# Journaux d'accès au format JSON (corrélables par trace) et métriques Prometheus
+log:
+  format: json
+accessLog:
+  enabled: true
+  format: json
+metrics:
+  prometheus:
+    entryPoint: metrics
+
+deployment:
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9100"
+    prometheus.io/path: /metrics
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 192Mi }

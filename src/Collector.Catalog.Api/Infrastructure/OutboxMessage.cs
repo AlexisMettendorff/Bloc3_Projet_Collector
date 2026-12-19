@@ -1,4 +1,5 @@
 using System.Text.Json;
+using Collector.ServiceDefaults.Observability;
 
 namespace Collector.Catalog.Api.Infrastructure;
 
@@ -25,6 +26,12 @@ public sealed class OutboxMessage
     public DateTimeOffset? PublishedAt { get; private set; }
     public int Attempts { get; private set; }
 
+    /// <summary>
+    /// Contexte de trace W3C de la requête d'origine : la publication, différée, est rattachée à la même trace
+    /// (requête HTTP → outbox → RabbitMQ → consommateurs), visible de bout en bout dans Jaeger.
+    /// </summary>
+    public string? TraceParent { get; private set; }
+
     private OutboxMessage()
     {
     }
@@ -38,6 +45,7 @@ public sealed class OutboxMessage
             RoutingKey = routingKey,
             Payload = JsonSerializer.Serialize(@event, JsonSerializerOptions.Web),
             OccurredAt = occurredAt,
+            TraceParent = ObservabilityExtensions.CurrentTraceParent(),
         };
 
     public void MarkPublished(DateTimeOffset at) => PublishedAt = at;

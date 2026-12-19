@@ -4,6 +4,7 @@ using Collector.Notifications.Api.Infrastructure;
 using Collector.Notifications.Api.Messaging;
 using Collector.ServiceDefaults.Hosting;
 using Collector.ServiceDefaults.Messaging;
+using Collector.ServiceDefaults.Observability;
 using Collector.ServiceDefaults.Security;
 using Microsoft.EntityFrameworkCore;
 using Scalar.AspNetCore;
@@ -14,6 +15,10 @@ var builder = WebApplication.CreateBuilder(args);
 builder.Services.AddDbContext<NotificationsDbContext>(o => o
     .UseNpgsql(builder.Configuration.GetConnectionString("Notifications"))
     .UseSnakeCaseNamingConvention());
+
+// --- Observabilité : traces et métriques OpenTelemetry (export OTLP si configuré) ---
+builder.AddCollectorObservability(NotificationsTelemetry.Name, NotificationsTelemetry.Name);
+builder.Services.AddSingleton<NotificationsTelemetry>();
 
 // --- Messagerie : consommation de ItemPriceChanged sur la file du service ---
 builder.Services.AddCollectorRabbitMq();
@@ -51,10 +56,15 @@ if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("OpenApi
 app.MapCollectorHealthChecks();
 app.MapNotificationEndpoints();
 
-if (app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
+// Migrations : au démarrage en développement ; en Kubernetes, par un Job unique (--migrate-only)
+var migrateOnly = args.Contains("--migrate-only");
+if (migrateOnly || app.Configuration.GetValue<bool>("Database:MigrateOnStartup"))
 {
     await using var scope = app.Services.CreateAsyncScope();
     await scope.ServiceProvider.GetRequiredService<NotificationsDbContext>().Database.MigrateAsync();
 }
 
-await app.RunAsync();
+if (!migrateOnly)
+{
+    await app.RunAsync();
+}

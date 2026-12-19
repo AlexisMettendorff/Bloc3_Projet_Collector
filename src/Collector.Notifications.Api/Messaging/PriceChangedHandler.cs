@@ -22,7 +22,8 @@ public sealed record HandleResult(HandleOutcome Outcome, int NotificationsCreate
 /// seconde fois, y compris si les deux livraisons sont traitées en parallèle par deux réplicas
 /// (la clé primaire sérialise les insertions concurrentes).
 /// </remarks>
-public sealed partial class PriceChangedHandler(NotificationsDbContext db, TimeProvider clock, ILogger<PriceChangedHandler> logger)
+public sealed partial class PriceChangedHandler(
+    NotificationsDbContext db, TimeProvider clock, NotificationsTelemetry telemetry, ILogger<PriceChangedHandler> logger)
 {
     public const string ConsumerName = "notifications.item-price-changed";
 
@@ -44,6 +45,7 @@ public sealed partial class PriceChangedHandler(NotificationsDbContext db, TimeP
         if (!firstDelivery)
         {
             await transaction.RollbackAsync(ct);
+            telemetry.MessageConsumed("duplicate");
             LogDuplicate(messageId);
             return new HandleResult(HandleOutcome.Duplicate, 0);
         }
@@ -61,6 +63,8 @@ public sealed partial class PriceChangedHandler(NotificationsDbContext db, TimeP
         await db.SaveChangesAsync(ct);
         await transaction.CommitAsync(ct);
 
+        telemetry.MessageConsumed("processed");
+        telemetry.NotificationsCreated(subscribers.Count);
         LogProcessed(messageId, @event.ItemId, subscribers.Count);
         return new HandleResult(HandleOutcome.Processed, subscribers.Count);
     }

@@ -1,0 +1,42 @@
+# Un namespace par responsabilité : isolation réseau (NetworkPolicies), droits et quotas distincts.
+# Pod Security Admission "restricted" là où tous les pods le permettent (non-root, sans privilège, seccomp).
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: collector
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: identity
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
+# Pods gérés par les opérateurs (CloudNativePG, RabbitMQ) : niveau "baseline" contrôlé, "restricted" signalé
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: messaging
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted
+---
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: observability
+  labels:
+    pod-security.kubernetes.io/enforce: baseline
+    pod-security.kubernetes.io/warn: restricted

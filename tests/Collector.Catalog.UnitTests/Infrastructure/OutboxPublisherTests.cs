@@ -19,6 +19,7 @@ public sealed class OutboxPublisherTests
             rabbitMq: null!,
             Options.Create(new OutboxOptions { MaxRetryDelay = TimeSpan.FromSeconds(30) }),
             TimeProvider.System,
+            telemetry: null!,
             NullLogger<OutboxPublisher>.Instance);
 
         Assert.Equal(TimeSpan.FromSeconds(expectedSeconds), publisher.RetryDelay(consecutiveFailures));
