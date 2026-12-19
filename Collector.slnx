@@ -1,0 +1,11 @@
+<Solution>
+  <Folder Name="/src/">
+    <Project Path="src/Collector.Catalog.Api/Collector.Catalog.Api.csproj" />
+    <Project Path="src/Collector.Contracts/Collector.Contracts.csproj" />
+    <Project Path="src/Collector.Notifications.Worker/Collector.Notifications.Worker.csproj" />
+  </Folder>
+  <Folder Name="/tests/">
+    <Project Path="tests/Collector.Catalog.IntegrationTests/Collector.Catalog.IntegrationTests.csproj" />
+    <Project Path="tests/Collector.Catalog.UnitTests/Collector.Catalog.UnitTests.csproj" />
+  </Folder>
+</Solution>
