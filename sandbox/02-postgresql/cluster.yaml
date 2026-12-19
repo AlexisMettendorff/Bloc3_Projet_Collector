@@ -1,0 +1,66 @@
+# Cluster PostgreSQL haute disponibilité géré par CloudNativePG :
+# 1 primaire + 2 réplicas en réplication streaming, bascule automatique.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: data
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg
+  namespace: data
+spec:
+  instances: 3
+  # Version majeure fixée explicitement : sans cela, l'opérateur 1.31 déploie PostgreSQL 19
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  # Réplication synchrone : une transaction n'est validée qu'une fois écrite sur au moins 1 réplica
+  # (RPO = 0 en cas de bascule)
+  postgresql:
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: required
+  # Bac à sable mono-nœud : on autorise les 3 instances sur le même nœud
+  affinity:
+    enablePodAntiAffinity: false
+  storage:
+    size: 1Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  bootstrap:
+    initdb:
+      database: catalog
+      owner: catalog_app
+  # Utilisateur dédié au service Notifications (moindre privilège)
+  managed:
+    roles:
+      - name: notifications_app
+        ensure: present
+        login: true
+        passwordSecret:
+          name: notifications-app-credentials
+---
+apiVersion: v1
+kind: Secret
+metadata:
+  name: notifications-app-credentials
+  namespace: data
+  labels:
+    cnpg.io/reload: "true"
+type: kubernetes.io/basic-auth
+stringData:
+  username: notifications_app
+  password: sandbox-only-notif-pwd # bac à sable uniquement
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: notifications
+  namespace: data
+spec:
+  name: notifications
+  owner: notifications_app
+  cluster:
+    name: pg

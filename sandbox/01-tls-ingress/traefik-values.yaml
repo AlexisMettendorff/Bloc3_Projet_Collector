@@ -1,0 +1,23 @@
+# Traefik 3.x (chart traefik/traefik 43.3.1)
+# Redirection HTTP -> HTTPS permanente sur l'entrypoint web.
+ports:
+  web:
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+# Bac à sable : accès par kubectl port-forward (pas de LoadBalancer sous Minikube sans tunnel)
+# (chart >= 3x : le type se définit sous service.spec, et non plus service.type)
+service:
+  spec:
+    type: ClusterIP
+
+# Les Ingress Kubernetes standard sont pris en charge, ainsi que les CRD Traefik (Middleware, TLSOption)
+providers:
+  kubernetesIngress:
+    enabled: true
+  kubernetesCRD:
+    enabled: true

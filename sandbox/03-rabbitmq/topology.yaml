@@ -1,0 +1,138 @@
+# Topologie déclarée en Kubernetes (Messaging Topology Operator) :
+#   exchange topic catalog.events --item.price-changed--> notifications.item-price-changed
+#                                 --item.price-changed--> fraud.item-price-changed
+# Files quorum (répliquées sur 3 nœuds) avec dead-letter exchange.
+# Un utilisateur par service, avec des permissions minimales.
+apiVersion: rabbitmq.com/v1beta1
+kind: Vhost
+metadata: { name: collector, namespace: messaging }
+spec:
+  name: collector
+  defaultQueueType: quorum
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Exchange
+metadata: { name: catalog-events, namespace: messaging }
+spec:
+  name: catalog.events
+  vhost: collector
+  type: topic
+  durable: true
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Exchange
+metadata: { name: catalog-events-dlx, namespace: messaging }
+spec:
+  name: catalog.events.dlx
+  vhost: collector
+  type: fanout
+  durable: true
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata: { name: notifications-item-price-changed, namespace: messaging }
+spec:
+  name: notifications.item-price-changed
+  vhost: collector
+  type: quorum
+  durable: true
+  arguments:
+    x-dead-letter-exchange: catalog.events.dlx
+    x-delivery-limit: 5
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata: { name: fraud-item-price-changed, namespace: messaging }
+spec:
+  name: fraud.item-price-changed
+  vhost: collector
+  type: quorum
+  durable: true
+  arguments:
+    x-dead-letter-exchange: catalog.events.dlx
+    x-delivery-limit: 5
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Queue
+metadata: { name: dead-letters, namespace: messaging }
+spec:
+  name: catalog.events.dead-letters
+  vhost: collector
+  type: quorum
+  durable: true
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata: { name: notifications-price-changed, namespace: messaging }
+spec:
+  vhost: collector
+  source: catalog.events
+  destination: notifications.item-price-changed
+  destinationType: queue
+  routingKey: item.price-changed
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata: { name: fraud-price-changed, namespace: messaging }
+spec:
+  vhost: collector
+  source: catalog.events
+  destination: fraud.item-price-changed
+  destinationType: queue
+  routingKey: item.price-changed
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Binding
+metadata: { name: dead-letters, namespace: messaging }
+spec:
+  vhost: collector
+  source: catalog.events.dlx
+  destination: catalog.events.dead-letters
+  destinationType: queue
+  rabbitmqClusterReference: { name: rmq }
+---
+# Service Catalog : publie uniquement sur catalog.events
+apiVersion: rabbitmq.com/v1beta1
+kind: User
+metadata: { name: catalog, namespace: messaging }
+spec:
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Permission
+metadata: { name: catalog, namespace: messaging }
+spec:
+  vhost: collector
+  userReference: { name: catalog }
+  permissions:
+    configure: "^$"
+    write: "^catalog\\.events$"
+    read: "^$"
+  rabbitmqClusterReference: { name: rmq }
+---
+# Service Notifications : consomme uniquement sa file
+apiVersion: rabbitmq.com/v1beta1
+kind: User
+metadata: { name: notifications, namespace: messaging }
+spec:
+  rabbitmqClusterReference: { name: rmq }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: Permission
+metadata: { name: notifications, namespace: messaging }
+spec:
+  vhost: collector
+  userReference: { name: notifications }
+  permissions:
+    configure: "^$"
+    write: "^$"
+    read: "^notifications\\.item-price-changed$"
+  rabbitmqClusterReference: { name: rmq }
