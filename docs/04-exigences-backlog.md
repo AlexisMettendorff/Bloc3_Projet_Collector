@@ -308,16 +308,18 @@ Fonctionnalité: Transmission des changements de prix à l'anti-fraude
 
 ## 4.5 Contrat d'API (service Catalog)
 
-| Méthode | Route | Rôle requis | US |
-|---|---|---|---|
-| `GET` | `/api/items?category={slug}&page={n}&pageSize={n}` | Aucun | US-01 |
-| `GET` | `/api/items/{id}` | Aucun | US-01 |
-| `GET` | `/api/categories` | Aucun | US-01 |
-| `POST` | `/api/items` | `seller` | US-02, US-03 |
-| `PATCH` | `/api/items/{id}/price` | `seller` (propriétaire) | US-04 |
-| `GET` | `/api/items/{id}/price-history` | `seller` (propriétaire) | US-04 |
-| `PUT` | `/api/items/{id}/watch` | `buyer` | US-05 |
-| `GET` | `/api/me/notifications` | `buyer` | US-06 (service Notifications) |
+| Service | Méthode | Route | Rôle requis | US |
+|---|---|---|---|---|
+| Catalog | `GET` | `/api/items?category={slug}&page={n}&pageSize={n}` | Aucun | US-01 |
+| Catalog | `GET` | `/api/items/{id}` | Aucun | US-01 |
+| Catalog | `GET` | `/api/categories` | Aucun | US-01 |
+| Catalog | `POST` | `/api/items` | `seller` | US-02, US-03 |
+| Catalog | `PATCH` | `/api/items/{id}/price` | `seller` (propriétaire) | US-04 |
+| Catalog | `GET` | `/api/items/{id}/price-history` | `seller` (propriétaire) | US-04 |
+| Notifications | `PUT` / `DELETE` | `/api/subscriptions/items/{id}` | `buyer` | US-05 |
+| Notifications | `GET` | `/api/me/notifications` | `buyer` | US-06 |
+
+Les abonnements appartiennent au service Notifications : suivre un article est une préférence de notification, au même titre que les centres d'intérêt (EF-11).
 
 Les erreurs suivent le format **Problem Details (RFC 9457)**.
 

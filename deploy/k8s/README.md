@@ -1,4 +1,5 @@
 # Déploiement Kubernetes
 
-Manifests / charts Helm pour Minikube : services applicatifs, PostgreSQL, RabbitMQ, Keycloak,
-Ingress NGINX + cert-manager (TLS), HPA, stack d'observabilité.
+Manifests / charts Helm pour Minikube (CNI Calico) : services applicatifs, PostgreSQL (CloudNativePG),
+RabbitMQ (Cluster Operator), Keycloak, Traefik + cert-manager (TLS), NetworkPolicies, HPA, stack d'observabilité
+(OpenTelemetry Collector, Prometheus, Grafana, Jaeger). Voir [docs/05-architecture.md](../../docs/05-architecture.md).

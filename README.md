@@ -14,7 +14,7 @@ Prototype de la marketplace d'objets de collection entre particuliers **Collecto
 src/
   Collector.Contracts/              Événements partagés entre services (ex. ItemPriceChanged)
   Collector.Catalog.Api/            API catalogue (ASP.NET Core, minimal APIs)
-  Collector.Notifications.Worker/   Consommateur d'événements → notifications
+  Collector.Notifications.Api/      Abonnements, notifications + consommateur d'événements
 tests/
   Collector.Catalog.UnitTests/
   Collector.Catalog.IntegrationTests/
