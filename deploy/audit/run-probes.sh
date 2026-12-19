@@ -1,0 +1,84 @@
+#!/usr/bin/env bash
+# Sondes de l'audit de sécurité (docs/08) sur le cluster Minikube déployé par deploy/k8s/deploy.ps1.
+# Chaque sonde compare le résultat observé à l'ÉTAT CIBLE : « OK » si la cible est atteinte, « ÉCART » sinon
+# (A-xx : référence du constat dans docs/08 ; A-00 : contrôle déjà conforme, vérifié pour la non-régression).
+# Relancé après remédiation, le script sert de test de non-régression.
+#
+# Usage (bash ou Git Bash, depuis la racine du dépôt) : deploy/audit/run-probes.sh
+# Prérequis : kubectl (ou variable KUBECTL), curl ; le port local 8443 doit être libre.
+set -uo pipefail
+
+KUBECTL=${KUBECTL:-kubectl}
+HERE=$(cd "$(dirname "$0")" && pwd)
+MANIFEST=$HERE/probe-pods.yaml
+if [[ -n "${MSYSTEM:-}" ]]; then # Git Bash : chemins Windows pour kubectl.exe
+  export MSYS_NO_PATHCONV=1; MANIFEST=$(cygpath -w "$MANIFEST"); fi
+# Les filtres lisent une sortie déjà capturée : « grep -q » dans un pipeline couperait curl (SIGPIPE),
+# ce qui, avec pipefail, fausserait le résultat
+has() { grep -qi -- "$1" <<<"$2"; }
+ecarts=0
+
+result() { # $1 = référence, $2 = libellé, $3 = observé, $4 = attendu
+  if [[ "$3" == "$4" ]]; then printf '  OK     %-6s %-62s %s\n' "$1" "$2" "$3"
+  else printf '  ÉCART  %-6s %-62s observé : %s, cible : %s\n' "$1" "$2" "$3" "$4"; ecarts=$((ecarts + 1)); fi
+}
+in_pod() { "$KUBECTL" exec -n "$1" audit-probe -- sh -c "$2" 2>/dev/null | tr -d '\r'; }
+tcp() { in_pod "$1" "nc -z -w 3 $2 $3 && echo ouvert || echo bloqué"; }
+
+"$KUBECTL" apply -f "$MANIFEST" >/dev/null
+"$KUBECTL" wait pod/audit-probe -n collector --for=condition=Ready --timeout=120s >/dev/null
+"$KUBECTL" wait pod/audit-probe -n default --for=condition=Ready --timeout=120s >/dev/null
+trap '"$KUBECTL" delete -f "$MANIFEST" --wait=false >/dev/null 2>&1; [[ -n "${PF:-}" ]] && kill "$PF" 2>/dev/null' EXIT
+
+echo "== Isolation réseau : pod quelconque (namespace default)"
+result A-00 "default -> PostgreSQL 5432"            "$(tcp default pg-rw.data 5432)" "bloqué"
+result A-00 "default -> RabbitMQ 5672"              "$(tcp default rabbitmq.messaging 5672)" "bloqué"
+result A-00 "default -> Keycloak 8080"              "$(tcp default keycloak.identity 8080)" "bloqué"
+
+echo "== Isolation réseau : pod compromis dans collector (sans les labels des API)"
+result A-05 "collector (pod inconnu) -> PostgreSQL 5432" "$(tcp collector pg-rw.data 5432)" "bloqué"
+result A-05 "collector (pod inconnu) -> RabbitMQ 5672"   "$(tcp collector rabbitmq.messaging 5672)" "bloqué"
+result A-00 "collector -> API RabbitMQ 15672"            "$(tcp collector rabbitmq.messaging 15672)" "bloqué"
+result A-00 "collector -> autre API (catalog-api:80)"    "$(tcp collector catalog-api.collector 80)" "bloqué"
+result A-00 "collector -> Grafana"                       "$(tcp collector grafana.observability 80)" "bloqué"
+result A-06 "collector -> Internet (https://example.com)" \
+  "$(has 200 "$(in_pod collector 'curl -s -o /dev/null -m 8 -w %{http_code} https://example.com')" && echo ouvert || echo bloqué)" "bloqué"
+result A-03 "collector -> console d'admin Keycloak" \
+  "$(in_pod collector 'curl -s -o /dev/null -m 8 -w %{http_code} http://keycloak.identity:8080/admin/master/console/')" "000"
+
+echo "== Keycloak : realm master (administration)"
+PW=$("$KUBECTL" get secret keycloak-admin -n identity -o jsonpath='{.data.password}' | base64 -d)
+master=$(in_pod collector "U=http://keycloak.identity:8080/realms/master/protocol/openid-connect/token
+  for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai\$i \$U; done
+  curl -s -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin --data-urlencode password='$PW' \$U | grep -q access_token && echo accepté || echo refusé")
+result A-03 "admin master après 10 échecs, bon mot de passe" "$master" "refusé"
+
+echo "== Exposition externe (via Traefik)"
+"$KUBECTL" port-forward -n ingress svc/traefik 8443:443 >/dev/null 2>&1 & PF=$!
+sleep 4
+R=(-sk --resolve collector.local:8443:127.0.0.1 --resolve auth.collector.local:8443:127.0.0.1)
+A=https://auth.collector.local:8443; C=https://collector.local:8443
+TOKEN_URL=$A/realms/collector/protocol/openid-connect/token
+code() { curl "${R[@]}" -o /dev/null -w '%{http_code}' "$@"; }
+
+out=$(curl "${R[@]}" "$TOKEN_URL" -d grant_type=password -d client_id=collector-cli -d username=bob -d password=bob-dev-password)
+result A-01 "compte de démo (mot de passe du dépôt public)" "$(has access_token "$out" && echo accepté || echo refusé)" "refusé"
+out=$(curl "${R[@]}" -D - -o /dev/null "$A/realms/collector/protocol/openid-connect/auth?client_id=collector-web&response_type=code&scope=openid&code_challenge=x&code_challenge_method=S256&redirect_uri=http%3A%2F%2Flocalhost%3A5261%2Fx")
+result A-12 "redirect_uri http://localhost acceptée en cluster" "$(has '^location: http://localhost' "$out" && echo acceptée || echo refusée)" "refusée"
+result A-00 "console d'admin Keycloak (/admin/)" "$(code "$A/admin/")" "404"
+result A-00 "realm master (/realms/master/)"     "$(code "$A/realms/master/")" "404"
+result A-00 "sonde de santé (/health/ready)"     "$(code "$C/health/ready")" "404"
+result A-00 "document OpenAPI"                   "$(code "$C/openapi/v1.json")" "404"
+result A-00 "traversée de chemin (%2e%2e)"       "$(code --path-as-is "$C/api/items/%2e%2e/%2e%2e/health/ready")" "404"
+result A-00 "TLS <= 1.1 refusé"                  "$(code --tls-max 1.1 "$C/api/items")" "000"
+result A-00 "erreur 500 sur NUL (constat ZAP)"   "$(code "$C/api/items?category=%00")" "400"
+kill "$PF" 2>/dev/null; PF=
+
+echo "== Limitation de débit (rafale de 1 500 requêtes depuis le cluster)"
+IP=$("$KUBECTL" get svc traefik -n ingress -o jsonpath='{.spec.clusterIP}')
+limited=$(in_pod default "curl -sk -Z --parallel-max 100 --resolve collector.local:443:$IP -o /dev/null -w '%{http_code}\n' 'https://collector.local/api/items?n=[1-1500]' | grep -c 429")
+result A-00 "réponses 429 présentes" "$([[ ${limited:-0} -gt 0 ]] && echo oui || echo non)" "oui"
+echo "  ($limited réponses 429 sur 1 500)"
+
+echo
+echo "Écarts par rapport à la cible : $ecarts"

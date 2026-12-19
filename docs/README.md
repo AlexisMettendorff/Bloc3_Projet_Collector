@@ -9,4 +9,4 @@
 | 2. POC | [05-architecture.md](05-architecture.md) | 2 | Rédigé |
 | 2. POC | [06-experimentation.md](06-experimentation.md) | 1 | Réalisé |
 | 2. POC | [07-deploiement-montee-en-charge.md](07-deploiement-montee-en-charge.md) | 5 | Réalisé |
-| 3. Remédiation | `08-audit-securite-remediation.md` | 8 | À faire |
+| 3. Remédiation | [08-audit-securite-remediation.md](08-audit-securite-remediation.md) | 8 | Audit réalisé (13 constats, sondes reproductibles), plan priorisé |

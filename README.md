@@ -102,7 +102,7 @@ src/
     Features/                       Endpoints (suivre un article, espace personnel)
     Messaging/                      Consommateur ItemPriceChanged (idempotent)
 tests/                              Tests unitaires, d'intégration, d'acceptation + infrastructure partagée
-deploy/                             Keycloak (realm, image), RabbitMQ (topologie), environnement local, Kubernetes, DAST (ci/)
+deploy/                             Keycloak (realm, image), RabbitMQ (topologie), environnement local, Kubernetes, DAST (ci/), sondes d'audit (audit/)
 .github/                            Workflows CI et nocturne, Dependabot
 sandbox/                            Expérimentation des plateformes (voir docs/06)
 load-tests/                         Tests de charge k6 et leur exécution dans le cluster

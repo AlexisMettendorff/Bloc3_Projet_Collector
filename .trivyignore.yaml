@@ -21,3 +21,8 @@ misconfigurations:
     statement: >-
       Keycloak : GID 0 requis par les permissions de groupe de l'image officielle (modèle OpenShift).
       Mêmes mesures compensatoires que KSV-0020.
+  - id: KSV-0110
+    paths: ["deploy/audit/probe-pods.yaml"]
+    statement: >-
+      Pod de sonde de l'audit placé volontairement dans "default" : il joue un pod quelconque, hors des
+      namespaces applicatifs, pour vérifier le refus par défaut. Éphémère, supprimé par run-probes.sh.

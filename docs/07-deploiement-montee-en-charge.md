@@ -188,6 +188,9 @@ Chronologie de l'HPA au passage 1 (relevé toutes les 15 s et événements `Succ
 
 ## 7.6 Écarts avec la production et points pour l'audit (phase 3)
 
+> Ces points ont été vérifiés sur le cluster, cotés et planifiés dans
+> [08 — Audit de sécurité et plan de remédiation](08-audit-securite-remediation.md).
+
 Le tableau des écarts de dimensionnement est dans [deploy/k8s/README.md](../deploy/k8s/README.md#écarts-assumés-par-rapport-à-la-cible-de-production) : nombre de nœuds PostgreSQL et RabbitMQ, AC interne, images non signées. Points de sécurité à reprendre dans l'audit :
 
 | Constat | Risque | Piste de remédiation |

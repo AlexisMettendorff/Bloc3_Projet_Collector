@@ -1,0 +1,50 @@
+# Pods de sonde de l'audit : simulent un conteneur compromis dans "collector" et un pod quelconque dans "default"
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-probe
+  namespace: collector
+  labels: { app.kubernetes.io/name: audit-probe }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: probe
+      image: curlimages/curl:8.24.0
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+        limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-probe
+  namespace: default
+  labels: { app.kubernetes.io/name: audit-probe }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: probe
+      image: curlimages/curl:8.24.0
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+        limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }
