@@ -1,0 +1,338 @@
+# 4. Exigences fonctionnelles et backlog du POC
+
+> Phase 2 — Développement et déploiement : analyse des exigences
+
+## 4.1 Acteurs
+
+| Acteur | Authentifié | Description |
+|---|:---:|---|
+| **Visiteur** | Non | Parcourt le catalogue et consulte les articles |
+| **Acheteur** (`buyer`) | Oui | Achète, suit des articles, reçoit des notifications et des recommandations |
+| **Vendeur** (`seller`) | Oui | Particulier qui met en vente des articles dans une ou plusieurs boutiques. Un acheteur peut aussi être vendeur |
+| **Administrateur** (`admin`) | Oui | Back-office : catégories, modération des articles, des vendeurs et du chat |
+| **Outil anti-fraude** | Système | Composant externe ou interne (non encore choisi) qui reçoit les changements de prix et signale les anomalies |
+| **Prestataire de paiement** | Système | Encaissement par carte bancaire (PSP certifié PCI-DSS) |
+
+## 4.2 Exigences fonctionnelles reformulées
+
+Priorisation **MoSCoW** pour la v1. La dernière colonne indique le périmètre du prototype.
+
+| ID | Domaine | Exigence | Priorité | Version | POC |
+|---|---|---|:---:|:---:|:---:|
+| EF-01 | Comptes | Le visiteur crée un compte pour acheter ou vendre ; un même compte peut avoir les rôles acheteur et vendeur | Must | v1 | Partiel (comptes Keycloak) |
+| EF-02 | Comptes | Le vendeur est identifié comme **vendeur particulier** sur chacune de ses boutiques | Must | v1 | — |
+| EF-03 | Catalogue | Le catalogue se parcourt **sans authentification** (recherche, filtres par catégorie) | Must | v1 | ✅ |
+| EF-04 | Catalogue | Seul l'administrateur crée les catégories | Must | v1 | Partiel (catégories initialisées) |
+| EF-05 | Vente | Le vendeur crée une ou plusieurs boutiques virtuelles | Should | v1 | — |
+| EF-06 | Vente | Le vendeur publie un article avec photos, description précise, prix et frais de port | Must | v1 | ✅ |
+| EF-07 | Vente | Un article n'est en vente **qu'après contrôle** par Collector, automatisé au maximum ; les cas douteux vont en revue manuelle | Must | v1 | ✅ |
+| EF-08 | Vente | Le vendeur modifie le prix d'un article ; chaque variation est **historisée** | Must | v1 | ✅ |
+| EF-09 | Notifications | Les acheteurs qui suivent un article sont notifiés de ses changements de prix | Must | v1 | ✅ |
+| EF-10 | Anti-fraude | Les changements de prix sont transmis à un composant de détection de fraude **interchangeable** (interne ou acheté) | Must | v1 | ✅ (point d'intégration) |
+| EF-11 | Notifications | L'acheteur est notifié de la mise en ligne d'un article correspondant à ses centres d'intérêt ; il choisit les types de notification et le canal (espace personnel, email) | Must | v1 | — |
+| EF-12 | Recommandations | L'acheteur authentifié reçoit des recommandations selon ses centres d'intérêt, paramétrables dans son profil | Should | v1 | — |
+| EF-13 | Recommandations | Les recommandations tiennent compte du parcours dans le catalogue | Could | **v2** | — |
+| EF-14 | Achat | Le paiement s'effectue uniquement sur la plateforme, par carte bancaire ; Collector prélève une **commission de 5 %** | Must | v1 | Partiel (calcul du net vendeur) |
+| EF-15 | Espace personnel | L'utilisateur suit ses achats et ventes en cours, son historique et ses notifications, et note l'autre partie après une transaction | Must | v1 | — |
+| EF-16 | Chat | Un chat permet d'échanger entre acheteur et vendeur ; il **bloque l'échange de coordonnées** (email, téléphone) ; l'administrateur peut modérer | Must | v1 | — |
+| EF-17 | Back-office | L'administrateur supprime les articles ou les vendeurs qui ne respectent pas la charte | Must | v1 | — |
+| EF-18 | Publicité | Les publicités ciblées sur des sites partenaires sont générées automatiquement | Could | v1+ | — |
+| EF-19 | Évolutivité | L'architecture permet d'ajouter rapidement des fonctionnalités (enchères, ventes en live, bot avant-vente, analyse des ventes) | Must | v1 | ✅ (architecture événementielle) |
+
+Exigences non fonctionnelles principales : sécurité (paiement, RGPD), internationalisation, accessibilité (RGAA), performance et disponibilité. Elles sont traduites en indicateurs dans [01-indicateurs-qualite.md](01-indicateurs-qualite.md).
+
+## 4.3 Fonctionnalité retenue pour le POC
+
+### Epic « Mettre un article en vente et suivre son prix »
+
+**Pourquoi cette fonctionnalité** :
+
+- **Valeur métier** : c'est le cœur de la marketplace. Sans articles publiés, pas de vente et pas de commission.
+- **Exigences explicites de la direction** : contrôle automatisé avant mise en ligne (EF-07), collecte des variations de prix (EF-08), information des acheteurs intéressés (EF-09) et du composant anti-fraude (EF-10).
+- **Points clés de l'architecture couverts** (critère 2 de la grille) : découpage en services (Catalog, Notifications), communication asynchrone par messages (un événement, plusieurs consommateurs), authentification et autorisation par rôle (Keycloak), persistance (PostgreSQL), parcours public sans authentification.
+
+### Règles de gestion
+
+| ID | Règle |
+|---|---|
+| RG-01 | Titre : 5 à 100 caractères |
+| RG-02 | Description : 30 à 2 000 caractères |
+| RG-03 | Prix : supérieur à 0 et au plus 50 000 €, deux décimales maximum |
+| RG-04 | Frais de port : 0 à 100 € |
+| RG-05 | 1 à 10 photos par article |
+| RG-06 | La catégorie doit exister (catégories créées par l'administrateur uniquement) |
+| RG-07 | Le titre et la description ne doivent contenir **ni email, ni numéro de téléphone, ni lien externe** (interdiction des transactions hors plateforme) |
+| RG-08 | Chaque catégorie a un **prix plafond** de revue : au-delà, l'article part en revue manuelle (le segment de Collector exclut le luxe ; un prix très élevé est suspect) |
+| RG-09 | Le montant net du vendeur est égal au prix moins la commission de 5 %, arrondi au centime |
+| RG-10 | Seul le vendeur propriétaire modifie le prix d'un article, et seulement si l'article est publié ou en revue manuelle |
+| RG-11 | Chaque changement de prix est historisé (ancien prix, nouveau prix, date) et publié sous forme d'événement `ItemPriceChanged` |
+| RG-12 | Le catalogue public n'affiche **jamais** de données personnelles du vendeur, seulement son pseudonyme |
+
+### Cycle de vie d'un article
+
+```mermaid
+stateDiagram-v2
+    [*] --> EnContrôle : le vendeur soumet l'article
+    EnContrôle --> Publié : contrôle automatique OK
+    EnContrôle --> Refusé : règle bloquante (RG-07)
+    EnContrôle --> RevueManuelle : prix > plafond (RG-08)
+    RevueManuelle --> Publié : validation admin (hors POC)
+    RevueManuelle --> Refusé : refus admin (hors POC)
+    Publié --> Publié : changement de prix (RG-11)
+    Refusé --> [*]
+```
+
+## 4.4 User stories et critères d'acceptation
+
+Les critères d'acceptation sont rédigés en **Gherkin** (langue française). Ils deviennent tels quels les tests d'acceptation automatisés (Reqnroll), exécutés dans la pipeline : c'est l'indicateur 1 (100 % des critères au vert).
+
+Estimation en points (suite de Fibonacci).
+
+| ID | User story | Priorité | Points |
+|---|---|:---:|:---:|
+| US-01 | Consulter le catalogue sans compte | Must | 3 |
+| US-02 | Mettre un article en vente | Must | 5 |
+| US-03 | Contrôle automatique de l'article | Must | 5 |
+| US-04 | Modifier le prix d'un article | Must | 3 |
+| US-05 | Suivre un article | Should | 2 |
+| US-06 | Être notifié d'un changement de prix | Should | 5 |
+| US-07 | Transmettre les changements de prix à l'anti-fraude | Should | 3 |
+
+---
+
+### US-01 — Consulter le catalogue sans compte
+
+> **En tant que** visiteur, **je veux** parcourir les articles en vente, sans créer de compte,
+> **afin de** découvrir l'offre avant de décider de m'inscrire.
+
+```gherkin
+# language: fr
+Fonctionnalité: Consulter le catalogue
+
+  Scénario: Un visiteur non authentifié consulte le catalogue
+    Étant donné des articles publiés dans le catalogue
+    Quand un visiteur non authentifié consulte le catalogue
+    Alors il obtient la liste des articles publiés
+    Et la réponse est paginée
+
+  Scénario: Seuls les articles publiés sont visibles
+    Étant donné un article "Publié" et un article "En revue manuelle"
+    Quand un visiteur consulte le catalogue
+    Alors seul l'article "Publié" apparaît
+
+  Scénario: Filtrer par catégorie
+    Étant donné des articles publiés dans les catégories "Baskets" et "Figurines"
+    Quand un visiteur filtre le catalogue sur la catégorie "Figurines"
+    Alors seuls les articles de la catégorie "Figurines" apparaissent
+
+  Scénario: Aucune donnée personnelle du vendeur n'est exposée
+    Quand un visiteur consulte le détail d'un article publié
+    Alors il voit le pseudonyme du vendeur
+    Et la réponse ne contient ni l'email ni l'identifiant interne du vendeur
+```
+
+### US-02 — Mettre un article en vente
+
+> **En tant que** vendeur, **je veux** publier un article avec ses photos, sa description, son prix et ses frais de port,
+> **afin de** le proposer à la vente aux collectionneurs.
+
+```gherkin
+# language: fr
+Fonctionnalité: Mettre un article en vente
+
+  Scénario: Un vendeur soumet un article valide
+    Étant donné un utilisateur authentifié avec le rôle "seller"
+    Quand il soumet un article valide au prix de 120,00 € avec 8,50 € de frais de port
+    Alors l'article est créé
+    Et le montant net vendeur affiché est de 114,00 €
+
+  Scénario: Un visiteur non authentifié ne peut pas vendre
+    Étant donné un visiteur non authentifié
+    Quand il soumet un article
+    Alors la requête est refusée avec le code 401
+
+  Scénario: Un acheteur sans rôle vendeur ne peut pas vendre
+    Étant donné un utilisateur authentifié avec le seul rôle "buyer"
+    Quand il soumet un article
+    Alors la requête est refusée avec le code 403
+
+  Plan du scénario: Un article incomplet ou incohérent est rejeté
+    Étant donné un utilisateur authentifié avec le rôle "seller"
+    Quand il soumet un article dont <champ> vaut <valeur>
+    Alors la requête est refusée avec le code 400
+    Et le message d'erreur concerne le champ <champ>
+
+    Exemples:
+      | champ          | valeur                 |
+      | titre          | "Abc"                  |
+      | description    | "Trop courte"          |
+      | prix           | 0                      |
+      | prix           | 60000                  |
+      | frais de port  | -1                     |
+      | photos         | aucune                 |
+      | catégorie      | "Catégorie inexistante" |
+```
+
+### US-03 — Contrôle automatique de l'article
+
+> **En tant que** Collector, **je veux** contrôler automatiquement chaque article soumis,
+> **afin de** garantir la qualité du catalogue sans intervention humaine dans la majorité des cas.
+
+```gherkin
+# language: fr
+Fonctionnalité: Contrôle automatique des articles
+
+  Scénario: Un article conforme est publié automatiquement
+    Quand un vendeur soumet un article conforme
+    Alors l'article a le statut "Publié"
+    Et il apparaît dans le catalogue public
+
+  Plan du scénario: Un article contenant des coordonnées est refusé
+    Quand un vendeur soumet un article dont la description contient <coordonnée>
+    Alors l'article a le statut "Refusé"
+    Et le motif de refus indique "coordonnées interdites"
+    Et il n'apparaît pas dans le catalogue public
+
+    Exemples:
+      | coordonnée                  |
+      | "contact: jean@mail.fr"     |
+      | "appelez le 06 12 34 56 78" |
+      | "voir sur www.autre-site.fr" |
+
+  Scénario: Un prix au-dessus du plafond de la catégorie déclenche une revue manuelle
+    Étant donné la catégorie "Posters" avec un prix plafond de 2 000 €
+    Quand un vendeur soumet un poster au prix de 15 000 €
+    Alors l'article a le statut "En revue manuelle"
+    Et il n'apparaît pas dans le catalogue public
+```
+
+### US-04 — Modifier le prix d'un article
+
+> **En tant que** vendeur, **je veux** modifier le prix de mon article,
+> **afin d'**ajuster mon offre au marché.
+
+```gherkin
+# language: fr
+Fonctionnalité: Modifier le prix d'un article
+
+  Scénario: Le vendeur propriétaire baisse son prix
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
+    Quand "alice" modifie le prix à 95,00 €
+    Alors le prix de l'article est de 95,00 €
+    Et l'historique des prix contient le passage de 120,00 € à 95,00 €
+    Et un événement "ItemPriceChanged" est publié avec l'ancien et le nouveau prix
+
+  Scénario: Un autre vendeur ne peut pas modifier le prix
+    Étant donné un article publié appartenant au vendeur "alice"
+    Quand le vendeur "bob" modifie le prix de cet article
+    Alors la requête est refusée avec le code 403
+    Et le prix de l'article est inchangé
+    Et aucun événement n'est publié
+
+  Scénario: Un nouveau prix invalide est rejeté
+    Étant donné un article publié appartenant au vendeur "alice"
+    Quand "alice" modifie le prix à 0 €
+    Alors la requête est refusée avec le code 400
+
+  Scénario: Le prix d'un article refusé ne peut pas être modifié
+    Étant donné un article "Refusé" appartenant au vendeur "alice"
+    Quand "alice" modifie le prix
+    Alors la requête est refusée avec le code 409
+```
+
+### US-05 — Suivre un article
+
+> **En tant qu'**acheteur, **je veux** suivre un article qui m'intéresse,
+> **afin d'**être informé de ses évolutions.
+
+```gherkin
+# language: fr
+Fonctionnalité: Suivre un article
+
+  Scénario: Un acheteur suit un article publié
+    Étant donné un utilisateur authentifié avec le rôle "buyer"
+    Quand il suit un article publié
+    Alors l'article figure dans sa liste d'articles suivis
+
+  Scénario: Suivre un article nécessite d'être authentifié
+    Étant donné un visiteur non authentifié
+    Quand il suit un article
+    Alors la requête est refusée avec le code 401
+```
+
+### US-06 — Être notifié d'un changement de prix
+
+> **En tant qu'**acheteur, **je veux** être notifié quand le prix d'un article que je suis change,
+> **afin de** saisir une opportunité d'achat.
+
+```gherkin
+# language: fr
+Fonctionnalité: Notification de changement de prix
+
+  Scénario: Les acheteurs qui suivent l'article sont notifiés
+    Étant donné un article suivi par les acheteurs "claire" et "david"
+    Quand le vendeur change le prix de l'article de 120,00 € à 95,00 €
+    Alors "claire" et "david" reçoivent une notification indiquant le nouveau prix de 95,00 €
+
+  Scénario: Un acheteur qui ne suit pas l'article n'est pas notifié
+    Étant donné un article suivi par "claire" uniquement
+    Quand le vendeur change le prix de l'article
+    Alors "emma" ne reçoit aucune notification
+
+  Scénario: Un événement reçu deux fois ne produit qu'une notification
+    Étant donné un événement de changement de prix déjà traité
+    Quand le même événement est reçu une seconde fois
+    Alors aucune notification supplémentaire n'est créée
+```
+
+### US-07 — Transmettre les changements de prix à l'anti-fraude
+
+> **En tant que** responsable de la plateforme, **je veux** que chaque changement de prix soit transmis au composant de détection de fraude,
+> **afin de** repérer les anomalies (prix trop élevé, vendeur suspect), que l'outil soit développé en interne ou acheté.
+
+```gherkin
+# language: fr
+Fonctionnalité: Transmission des changements de prix à l'anti-fraude
+
+  Scénario: Le composant anti-fraude reçoit chaque changement de prix
+    Quand le vendeur change le prix d'un article
+    Alors le composant anti-fraude reçoit l'événement sur sa propre file
+    Et l'événement contient l'article, le vendeur, l'ancien et le nouveau prix et la date
+
+  Scénario: Une panne de l'anti-fraude n'empêche pas la modification du prix
+    Étant donné que le composant anti-fraude est indisponible
+    Quand le vendeur change le prix d'un article
+    Alors le changement de prix est enregistré
+    Et l'événement reste en attente dans la file de l'anti-fraude jusqu'à son retour
+```
+
+## 4.5 Contrat d'API (service Catalog)
+
+| Méthode | Route | Rôle requis | US |
+|---|---|---|---|
+| `GET` | `/api/items?category={slug}&page={n}&pageSize={n}` | Aucun | US-01 |
+| `GET` | `/api/items/{id}` | Aucun | US-01 |
+| `GET` | `/api/categories` | Aucun | US-01 |
+| `POST` | `/api/items` | `seller` | US-02, US-03 |
+| `PATCH` | `/api/items/{id}/price` | `seller` (propriétaire) | US-04 |
+| `GET` | `/api/items/{id}/price-history` | `seller` (propriétaire) | US-04 |
+| `PUT` | `/api/items/{id}/watch` | `buyer` | US-05 |
+| `GET` | `/api/me/notifications` | `buyer` | US-06 (service Notifications) |
+
+Les erreurs suivent le format **Problem Details (RFC 9457)**.
+
+## 4.6 Hors périmètre du POC
+
+Paiement et commandes (le calcul de la commission est implémenté, l'encaissement ne l'est pas), boutiques multiples, chat, recommandations, back-office de revue manuelle, upload des photos (le POC reçoit des URL ; cible : stockage objet avec antivirus), front-end web, envoi d'emails.
+
+## 4.7 Traçabilité
+
+| US | Règles | Tests d'acceptation | Tests unitaires principaux |
+|---|---|---|---|
+| US-01 | RG-12 | `ConsulterCatalogue.feature` | — |
+| US-02 | RG-01 à RG-06, RG-09 | `MettreEnVente.feature` | Validation d'article, calcul du net vendeur |
+| US-03 | RG-07, RG-08 | `ControleAutomatique.feature` | Détecteur de coordonnées, règle de plafond |
+| US-04 | RG-03, RG-10, RG-11 | `ModifierPrix.feature` | Transitions d'état, historisation |
+| US-05 | — | `SuivreArticle.feature` | — |
+| US-06 | — | `NotificationPrix.feature` | Idempotence du consommateur |
+| US-07 | — | `TransmissionAntiFraude.feature` | — |

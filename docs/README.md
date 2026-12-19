@@ -5,7 +5,7 @@
 | 1. Processus | [01-indicateurs-qualite.md](01-indicateurs-qualite.md) | 6 | Rédigé (mesures à compléter) |
 | 1. Processus | [02-devsecops-cicd.md](02-devsecops-cicd.md) | 4, 7 | Rédigé |
 | 1. Processus | [03-competences-formation.md](03-competences-formation.md) | 9 | Rédigé |
-| 2. POC | `04-exigences-backlog.md` | 3 | À faire |
+| 2. POC | [04-exigences-backlog.md](04-exigences-backlog.md) | 3 | Rédigé |
 | 2. POC | `05-architecture.md` | 2 | À faire |
 | 2. POC | `06-experimentation.md` | 1 | À faire |
 | 2. POC | `07-deploiement-montee-en-charge.md` | 5 | À faire |
