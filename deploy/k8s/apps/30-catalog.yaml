@@ -61,12 +61,12 @@ spec:
       terminationGracePeriodSeconds: 30
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1654
-        runAsGroup: 1654
+        runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
+        runAsGroup: 10001
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: collector/catalog-api:0.2.1
+          image: collector/catalog-api:0.2.2
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 8080 }
@@ -81,9 +81,10 @@ spec:
               valueFrom: { secretKeyRef: { name: catalog-amqp, key: username } }
             - name: AMQP_PASSWORD
               valueFrom: { secretKeyRef: { name: catalog-amqp, key: password } }
-            # Connexion chiffrée à PostgreSQL (TLS activé par CloudNativePG)
+            # Connexion chiffrée à PostgreSQL (TLS activé par CloudNativePG). GSS Encryption Mode=Disable : pas de
+            # Kerberos ici ; évite une tentative de négociation GSS à chaque connexion (bibliothèque absente de l'image).
             - name: ConnectionStrings__Catalog
-              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require;Maximum Pool Size=20"
+              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require;GSS Encryption Mode=Disable;Maximum Pool Size=20"
             - name: ConnectionStrings__RabbitMq
               value: "amqp://$(AMQP_USER):$(AMQP_PASSWORD)@rabbitmq.messaging.svc:5672/collector"
             - name: K8S_POD_NAME
@@ -105,8 +106,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits: { cpu: 500m, memory: 256Mi }
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
       volumes:

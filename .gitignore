@@ -427,3 +427,7 @@ FodyWeavers.xsd
 
 # Code genere par Reqnroll au build
 *.feature.cs
+
+# Analyse SonarQube (dossier de travail du scanner) et rapports DAST locaux
+.sonarqube/
+zap-reports/

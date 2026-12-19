@@ -34,10 +34,11 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: keycloak
-          image: quay.io/keycloak/keycloak:26.8.3
-          args: ["start", "--import-realm"]
+          # Image pré-compilée (deploy/keycloak/Dockerfile) : KC_DB, santé et métriques y sont figés
+          image: collector/keycloak:26.8.3-1
+          imagePullPolicy: IfNotPresent
+          args: ["start", "--optimized", "--import-realm"]
           env:
-            - { name: KC_DB, value: postgres }
             - { name: KC_DB_URL, value: "jdbc:postgresql://pg-rw.data.svc:5432/keycloak?sslmode=require" }
             - name: KC_DB_USERNAME
               valueFrom: { secretKeyRef: { name: keycloak-db, key: username } }
@@ -51,8 +52,6 @@ spec:
             - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
             - { name: KC_HTTP_ENABLED, value: "true" }
             - { name: KC_PROXY_HEADERS, value: xforwarded }
-            - { name: KC_HEALTH_ENABLED, value: "true" }
-            - { name: KC_METRICS_ENABLED, value: "true" }
             - { name: KC_LOG_CONSOLE_OUTPUT, value: json }
             - { name: JAVA_OPTS_KC_HEAP, value: "-XX:MaxRAMPercentage=65" }
           ports:
@@ -70,12 +69,21 @@ spec:
             periodSeconds: 20
           securityContext:
             allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           resources:
-            requests: { cpu: 200m, memory: 640Mi }
-            limits: { memory: 1Gi }
+            requests: { cpu: 200m, memory: 640Mi, ephemeral-storage: 128Mi }
+            # Le stockage éphémère inclut les deux emptyDir (2 × 128 Mi) et les journaux du conteneur
+            limits: { cpu: "1", memory: 1Gi, ephemeral-storage: 512Mi }
           volumeMounts:
+            # Seuls répertoires inscriptibles : données de travail de Keycloak et répertoire temporaire de la JVM
+            - { name: data, mountPath: /opt/keycloak/data }
+            - { name: tmp, mountPath: /tmp }
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
       volumes:
+        - name: data
+          emptyDir: { sizeLimit: 128Mi }
+        - name: tmp
+          emptyDir: { sizeLimit: 128Mi }
         - name: realm
           configMap: { name: keycloak-realm }

@@ -1,3 +1,6 @@
+# Intégration continue DevSecOps (docs/02 § 2.3). Chaque job correspond à une ou plusieurs étapes numérotées du
+# schéma de la chaîne ; tous sont bloquants. Les outils tiers tournent en conteneurs à version épinglée, et les
+# actions GitHub sont épinglées par SHA de commit (un tag peut être déplacé, un SHA non).
 name: CI
 
 on:
@@ -5,32 +8,91 @@ on:
     branches: [main]
   pull_request:
     branches: [main]
+  workflow_dispatch:
 
 permissions:
   contents: read
 
-jobs:
-  build-test:
-    name: Build & tests
-    runs-on: ubuntu-latest
-    steps:
-      - uses: actions/checkout@v4
+concurrency:
+  group: ci-${{ github.ref }}
+  cancel-in-progress: true
 
-      - uses: actions/setup-dotnet@v4
+env:
+  DOTNET_NOLOGO: true
+  DOTNET_CLI_TELEMETRY_OPTOUT: true
+  GITLEAKS_IMAGE: zricethezav/gitleaks:v8.30.1
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  # ---------------------------------------------------------------------------------------------------------------
+  # Étape 2 : détection de secrets sur tout l'historique (un secret supprimé d'un fichier reste dans Git)
+  secrets:
+    name: Secrets (Gitleaks)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      # Conteneur sous l'UID du runner (écriture du rapport) ; safe.directory : dépôt monté depuis l'hôte
+      - name: Gitleaks (historique complet)
+        run: >
+          docker run --rm -u "$(id -u):$(id -g)" -v "$PWD:/repo"
+          -e GIT_CONFIG_COUNT=1 -e GIT_CONFIG_KEY_0=safe.directory -e GIT_CONFIG_VALUE_0='*'
+          "$GITLEAKS_IMAGE"
+          git /repo --redact --no-banner --exit-code 1
+          --report-format sarif --report-path /repo/gitleaks.sarif
+
+      - name: Publication dans l'onglet Security
+        if: always() && hashFiles('gitleaks.sarif') != ''
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: gitleaks.sarif
+          category: gitleaks
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Étapes 3 à 8 : restauration avec audit NuGet (SCA), build avec analyseurs, tests, couverture, SonarQube Cloud
+  build-test:
+    name: Build, tests et qualité
+    runs-on: ubuntu-latest
+    env:
+      # Analyse SonarQube Cloud activée dès que le secret SONAR_TOKEN et les variables SONAR_ORGANIZATION et
+      # SONAR_PROJECT_KEY sont définis dans le dépôt (docs/02 § 2.5) ; sinon l'étape est sautée et signalée.
+      SONAR_TOKEN: ${{ secrets.SONAR_TOKEN }}
+      SONAR_ORGANIZATION: ${{ vars.SONAR_ORGANIZATION }}
+      SONAR_PROJECT_KEY: ${{ vars.SONAR_PROJECT_KEY }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0 # historique complet : attribution des problèmes au « nouveau code » par SonarQube
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
         with:
           global-json-file: global.json
 
-      - name: Restauration des outils (dotnet-ef, ReportGenerator)
+      - name: Restauration des outils (dotnet-ef, ReportGenerator, SonarScanner)
         run: dotnet tool restore
 
-      - name: Restore (avec audit NuGet des vulnérabilités)
+      - name: Début de l'analyse SonarQube Cloud
+        if: env.SONAR_TOKEN != ''
+        run: >
+          dotnet sonarscanner begin
+          /k:"$SONAR_PROJECT_KEY" /o:"$SONAR_ORGANIZATION"
+          /d:sonar.host.url="https://sonarcloud.io"
+          /d:sonar.token="$SONAR_TOKEN"
+          /d:sonar.qualitygate.wait=true
+          /s:"$PWD/SonarQube.Analysis.xml"
+
+      - name: Restore (avec audit NuGet des vulnérabilités, bloquant)
         run: dotnet restore Collector.slnx
 
       - name: Build (analyseurs, warnings = erreurs)
         run: dotnet build Collector.slnx --no-restore -c Release
 
-      # Unitaires, intégration (PostgreSQL via Testcontainers : Docker est disponible sur le runner)
-      # et acceptation (Reqnroll / Gherkin)
+      # Unitaires, intégration (PostgreSQL et RabbitMQ via Testcontainers) et acceptation (Reqnroll / Gherkin)
       - name: Tests (+ couverture)
         run: >
           dotnet test Collector.slnx --no-build -c Release
@@ -38,22 +100,186 @@ jobs:
           --results-directory ./TestResults
           --logger trx
 
+      - name: Fin de l'analyse SonarQube Cloud (quality gate bloquante)
+        if: env.SONAR_TOKEN != ''
+        run: dotnet sonarscanner end /d:sonar.token="$SONAR_TOKEN"
+
+      - name: Analyse SonarQube Cloud non configurée
+        if: env.SONAR_TOKEN == ''
+        run: |
+          echo "::warning::SONAR_TOKEN absent : analyse SonarQube Cloud sautée (voir docs/02 § 2.5)."
+          echo "> ⚠️ Analyse SonarQube Cloud non configurée : seule la porte de couverture locale s'applique." >> "$GITHUB_STEP_SUMMARY"
+
       - name: Rapport de couverture fusionné
         if: always()
         run: >
           dotnet reportgenerator
           "-reports:TestResults/**/coverage.cobertura.xml"
           "-targetdir:TestResults/coverage-report"
-          "-reporttypes:Html;MarkdownSummaryGithub;Cobertura"
+          "-reporttypes:Html;MarkdownSummaryGithub;Cobertura;JsonSummary"
           "-classfilters:-Microsoft.AspNetCore.OpenApi.Generated*;-System.*"
 
       - name: Résumé de couverture dans le job
         if: always()
         run: cat TestResults/coverage-report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
 
+      # Indicateur 1 : couverture ≥ 80 % (appliquée même sans SonarQube Cloud)
+      - name: Porte de couverture (≥ 80 % des lignes)
+        run: |
+          coverage=$(jq '.summary.linecoverage' TestResults/coverage-report/Summary.json)
+          echo "Couverture des lignes : $coverage %"
+          awk -v c="$coverage" 'BEGIN { exit (c >= 80) ? 0 : 1 }' || { echo "::error::Couverture $coverage % < 80 %"; exit 1; }
+
       - name: Publication des résultats de tests et de couverture
         if: always()
-        uses: actions/upload-artifact@v4
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
         with:
           name: test-results
           path: TestResults
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Étape 8 (complément) : SAST CodeQL, gratuit pour un dépôt public ; couvre aussi les workflows GitHub Actions
+  codeql:
+    name: SAST (CodeQL)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        language: [csharp, actions]
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        if: matrix.language == 'csharp'
+        with:
+          global-json-file: global.json
+
+      - uses: github/codeql-action/init@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          languages: ${{ matrix.language }}
+          build-mode: none
+          queries: security-and-quality
+
+      - uses: github/codeql-action/analyze@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          category: codeql-${{ matrix.language }}
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Étape 10 (configuration) : manifests Kubernetes et Dockerfiles. Exceptions justifiées dans .trivyignore.yaml
+  iac:
+    name: IaC (Trivy config)
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Rapport complet (toutes sévérités)
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE"
+          config --quiet --skip-dirs sandbox --ignorefile .trivyignore.yaml
+          --format sarif --output trivy-config.sarif .
+
+      - name: Publication dans l'onglet Security
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-config.sarif
+          category: trivy-config
+
+      - name: Porte de sécurité (aucun constat critique ou haut)
+        run: >
+          docker run --rm -v "$PWD:/src" -w /src "$TRIVY_IMAGE"
+          config --quiet --skip-dirs sandbox --ignorefile .trivyignore.yaml
+          --severity HIGH,CRITICAL --exit-code 1 .
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Étapes 9 à 11 : images (build, scan Trivy, SBOM CycloneDX) ; publication sur GHCR après merge sur main
+  images:
+    name: Image ${{ matrix.image.name }}
+    needs: [secrets, build-test]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+      packages: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { name: catalog-api, dockerfile: src/Collector.Catalog.Api/Dockerfile, context: . }
+          - { name: notifications-api, dockerfile: src/Collector.Notifications.Api/Dockerfile, context: . }
+          - { name: keycloak, dockerfile: deploy/keycloak/Dockerfile, context: deploy/keycloak }
+    env:
+      LOCAL_TAG: collector/${{ matrix.image.name }}:${{ github.sha }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Build
+        run: docker build -f "${{ matrix.image.dockerfile }}" -t "$LOCAL_TAG" "${{ matrix.image.context }}"
+
+      - name: Rapport de vulnérabilités (toutes sévérités)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
+          image --quiet --scanners vuln --format sarif --output /out/trivy-image.sarif "$LOCAL_TAG"
+
+      - name: Publication dans l'onglet Security
+        uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy-image.sarif
+          category: trivy-image-${{ matrix.image.name }}
+
+      # Indicateur 3 : 0 vulnérabilité critique ou haute CORRIGEABLE. Les CVE sans correctif publié par la
+      # distribution restent visibles dans l'onglet Security et sont re-scannées chaque nuit (nightly.yml).
+      - name: Porte de sécurité (critique ou haute avec correctif disponible)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE"
+          image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$LOCAL_TAG"
+
+      - name: SBOM CycloneDX
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
+          image --quiet --format cyclonedx --output "/out/sbom-${{ matrix.image.name }}.cdx.json" "$LOCAL_TAG"
+
+      - uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: sbom-${{ matrix.image.name }}
+          path: sbom-${{ matrix.image.name }}.cdx.json
+
+      - name: Publication sur GitHub Container Registry (main uniquement, tag = SHA du commit)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          remote="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/collector-${{ matrix.image.name }}:${GITHUB_SHA}"
+          echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
+          docker tag "$LOCAL_TAG" "$remote"
+          docker push "$remote"
+          echo "Image publiée : \`$remote\`" >> "$GITHUB_STEP_SUMMARY"
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Étape 13 : DAST OWASP ZAP (scan d'API authentifié) sur un environnement éphémère avec les images de production
+  dast:
+    name: DAST (OWASP ZAP)
+    needs: [build-test]
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Scan ZAP des deux API (échec si alerte High)
+        run: deploy/ci/run-dast.sh zap-reports
+
+      - name: Synthèse dans le job
+        if: always()
+        run: |
+          for f in zap-reports/*-api.md; do [ -f "$f" ] && cat "$f" >> "$GITHUB_STEP_SUMMARY"; done
+
+      - name: Publication des rapports ZAP
+        if: always()
+        uses: actions/upload-artifact@cf430e030ddbb5b0abf93d22962f4752f3646cd9 # v7.0.2
+        with:
+          name: zap-reports
+          path: zap-reports

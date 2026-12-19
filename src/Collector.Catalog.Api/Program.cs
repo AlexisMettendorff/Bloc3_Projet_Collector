@@ -43,6 +43,7 @@ builder.Services.AddCollectorForwardedHeaders();
 var app = builder.Build();
 
 app.UseForwardedHeaders();
+app.UseCollectorSecurityHeaders();
 app.UseExceptionHandler();
 app.UseStatusCodePages();
 

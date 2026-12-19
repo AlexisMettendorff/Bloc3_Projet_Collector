@@ -1,0 +1,30 @@
+# Mises à jour de dépendances (docs/02 : petites montées de version fréquentes plutôt qu'une migration risquée).
+# Chaque pull request Dependabot passe par toute la CI (tests, SonarQube, Trivy, ZAP) avant d'être fusionnée.
+version: 2
+updates:
+  - package-ecosystem: nuget
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    open-pull-requests-limit: 10
+    groups:
+      # Une seule PR pour les paquets qui évoluent ensemble
+      dotnet-platform:
+        patterns: ["Microsoft.*", "System.*", "Npgsql*"]
+      opentelemetry:
+        patterns: ["OpenTelemetry*"]
+      tests:
+        patterns: ["xunit*", "Reqnroll*", "Testcontainers*", "coverlet*", "Microsoft.NET.Test.Sdk"]
+
+  - package-ecosystem: docker
+    directories: ["/src/Collector.Catalog.Api", "/src/Collector.Notifications.Api", "/deploy/keycloak"]
+    schedule: { interval: weekly, day: monday }
+    groups:
+      base-images:
+        patterns: ["*"]
+
+  - package-ecosystem: github-actions
+    directory: /
+    schedule: { interval: weekly, day: monday }
+    groups:
+      actions:
+        patterns: ["*"]

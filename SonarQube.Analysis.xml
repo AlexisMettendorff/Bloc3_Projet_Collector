@@ -1,0 +1,16 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Paramètres d'analyse SonarQube partagés par la CI (SonarQube Cloud) et l'analyse locale (SonarQube Community) :
+  dotnet sonarscanner begin ... /s:"$PWD/SonarQube.Analysis.xml"
+  Les projets de test sont détectés automatiquement par le scanner (.NET) et analysés comme tels.
+-->
+<SonarQubeAnalysisProperties xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns="http://www.sonarsource.com/msbuild/integration/2015/1">
+  <!-- Couverture Coverlet au format OpenCover et résultats de tests (tests/coverage.runsettings) -->
+  <Property Name="sonar.cs.opencover.reportsPaths">TestResults/**/coverage.opencover.xml</Property>
+  <Property Name="sonar.cs.vstest.reportsPaths">TestResults/**/*.trx</Property>
+  <!-- Exclus de l'analyse : code généré (migrations EF Core, comme pour la couverture) et artefacts
+       d'expérimentation du bac à sable (docs/06), qui ne sont pas livrés -->
+  <Property Name="sonar.exclusions">**/Migrations/**,sandbox/**</Property>
+  <!-- Scripts de test de charge : analysés (sécurité, qualité) mais sans objectif de couverture -->
+  <Property Name="sonar.coverage.exclusions">load-tests/**</Property>
+</SonarQubeAnalysisProperties>

@@ -181,3 +181,58 @@ Tests transverses, hors pyramide : performance (k6), sécurité (SAST, SCA, DAST
 - **Test instable (*flaky*)** : mis en quarantaine avec un ticket au sprint en cours, pas désactivé silencieusement.
 - **Échec après merge sur `main`** (E2E, ZAP, k6) : priorité absolue de l'équipe ; correction immédiate ou *revert* du commit fautif. `main` doit rester déployable.
 - **Nouvelle CVE (scan de nuit)** : ticket créé automatiquement, à traiter selon le MTTR de l'indicateur 3.
+
+## 2.5 Mise en œuvre dans le dépôt (POC)
+
+> Réalisé le 19/12/2026. Chaque outil a d'abord été exécuté sur le poste pour calibrer les seuils, corriger les
+> constats et obtenir de vraies mesures (§ 1.5 de [01-indicateurs-qualite.md](01-indicateurs-qualite.md)), puis
+> intégré à la chaîne.
+
+### Fichiers
+
+| Fichier | Rôle |
+|---|---|
+| [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Chaîne d'intégration : à chaque PR et à chaque merge sur `main` |
+| [`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml) | Scan planifié chaque nuit : dépendances NuGet et images reconstruites sur une base à jour |
+| [`.github/dependabot.yml`](../.github/dependabot.yml) | Mises à jour hebdomadaires groupées : NuGet, images de base, actions GitHub |
+| [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) | Hooks du poste développeur : Gitleaks, `dotnet format` |
+| [`SonarQube.Analysis.xml`](../SonarQube.Analysis.xml) | Paramètres d'analyse partagés par la CI et l'analyse locale |
+| [`.trivyignore.yaml`](../.trivyignore.yaml) | Exceptions Trivy, chacune justifiée (jamais pour un constat critique ou haut) |
+| [`deploy/ci/run-dast.sh`](../deploy/ci/run-dast.sh), [`compose.dast.yaml`](../deploy/ci/compose.dast.yaml) | Environnement éphémère et scan ZAP, utilisables en CI et sur le poste |
+
+### Jobs et portes de qualité
+
+| Job | Étapes (§ 2.3) | Outil (version épinglée) | Porte bloquante |
+|---|---|---|---|
+| `secrets` | 2 | Gitleaks 8.30.1, historique complet | Au moins un secret détecté |
+| `build-test` | 3 à 8 | Audit NuGet, analyseurs Roslyn, xUnit, Testcontainers, Reqnroll, Coverlet, SonarScanner 12.2 | CVE dans une dépendance ; avertissement de compilation ; test rouge ; couverture < 80 % ; quality gate SonarQube Cloud |
+| `codeql` | 8 (complément) | CodeQL (C#, workflows GitHub Actions), requêtes *security-and-quality* | Alerte publiée dans l'onglet *Security* |
+| `iac` | 10 | Trivy 0.77 `config` (manifests, Dockerfiles) | Constat critique ou haut |
+| `images` | 9 à 11 | Docker, Trivy 0.77 `image`, SBOM CycloneDX, GHCR | CVE critique ou haute **avec correctif disponible** |
+| `dast` | 13 | OWASP ZAP 2.17.1, scan d'API guidé par OpenAPI et authentifié | Alerte de risque élevé (High) |
+
+Résultats publiés :
+- tous les constats de sécurité (Gitleaks, CodeQL, Trivy) arrivent au format SARIF dans l'onglet ***Security*** du dépôt (gratuit pour un dépôt public) ;
+- la couverture, les SBOM et les rapports ZAP sont des artefacts du job, avec une synthèse dans le résumé du job.
+
+### Choix de mise en œuvre
+
+| Choix | Raison |
+|---|---|
+| **Actions épinglées par SHA de commit**, outils lancés en **conteneurs à version fixe** plutôt que via leurs actions GitHub | Chaîne d'approvisionnement : un tag d'action peut être déplacé vers du code malveillant, un SHA non. Moins d'actions tierces, c'est moins de code tiers exécuté avec les droits du dépôt. Dependabot propose les mises à jour des SHA. |
+| Droits minimaux par job (`permissions`) | `contents: read` par défaut ; `security-events: write` seulement pour publier les SARIF ; `packages: write` seulement pour publier les images |
+| Porte des images sur les CVE **corrigeables** (`--ignore-unfixed`) | Une CVE sans correctif publié par la distribution ne peut pas être corrigée par l'équipe : bloquer le pipeline n'apporterait rien. Elle reste visible dans l'onglet *Security*, et l'image est reconstruite chaque nuit sur une base à jour : le correctif est intégré dès sa publication. |
+| **CodeQL** ajouté à SonarQube | Gratuit sur un dépôt public. Second moteur de SAST aux règles différentes, qui analyse aussi les workflows (injection de script dans `run:`, droits excessifs). |
+| **DAST sur un environnement Docker Compose** éphémère plutôt que sur un cluster kind | Les images testées sont celles de production, en configuration Production. Déployer opérateurs et charts dans kind demanderait, d'après le déploiement Minikube, environ 10 min et 6 Go de mémoire à chaque exécution. Le déploiement Kubernetes est validé séparément sur Minikube ([07](07-deploiement-montee-en-charge.md)). |
+| Scan ZAP **d'API authentifié** (description OpenAPI + jeton Keycloak réel) plutôt que *baseline* | Un scan *baseline* explore des pages HTML : sur une API JSON, il ne trouve presque aucune route. La description OpenAPI donne toutes les routes et tous les paramètres ; le jeton permet de tester les routes protégées. |
+
+### Activer SonarQube Cloud (action du propriétaire du dépôt)
+
+L'analyse SonarQube Cloud est déjà écrite dans `ci.yml`, mais elle ne s'exécute que si le dépôt a les identifiants. Sans eux, elle est sautée et signalée, et la porte de couverture locale reste appliquée.
+1. Sur [sonarcloud.io](https://sonarcloud.io), importer l'organisation GitHub et le dépôt (gratuit pour un dépôt public), puis **désactiver l'analyse automatique**, car l'analyse est faite par la CI.
+2. Dans *Settings → Secrets and variables → Actions* du dépôt :
+   - créer le secret `SONAR_TOKEN` ;
+   - créer les variables `SONAR_ORGANIZATION` et `SONAR_PROJECT_KEY`.
+3. Rendre les jobs obligatoires dans la protection de la branche `main` (*Require status checks to pass*).
+
+Les mesures de l'indicateur 2 ont été obtenues avec la même configuration sur un serveur SonarQube Community local (`sonarqube:26.12.0-community`).

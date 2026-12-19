@@ -17,7 +17,7 @@
 [CmdletBinding()]
 param(
     [string] $ClusterProfile = 'collector-sandbox',
-    [string] $Version = '0.2.1',
+    [string] $Version = '0.2.2',
     # Reconstruit les images avec le Docker de l'hôte avant de les charger dans Minikube
     [switch] $BuildImages,
     # Ne réinstalle pas les charts de plateforme et d'observabilité
@@ -43,6 +43,9 @@ function Write-Step([string] $message) {
 # Exécute une commande native et s'arrête si elle échoue. Fonction simple (sans param) : les options
 # comme -n ou -f sont transmises telles quelles à la commande au lieu d'être interprétées par PowerShell.
 function Invoke-Native {
+    # Seul le code de sortie fait foi : quand la sortie du script est redirigée, PowerShell 5.1 transforme
+    # chaque ligne de stderr (ex. progression de « docker build ») en erreur, fatale avec « Stop ».
+    $ErrorActionPreference = 'Continue'
     $exe, $rest = $args
     & $exe @rest
     if ($LASTEXITCODE -ne 0) { throw "Échec ($LASTEXITCODE) : $exe $($rest -join ' ')" }
@@ -201,11 +204,15 @@ if (-not $SkipPlatform) {
 
 Write-Step "Images applicatives $Version"
 $images = @(
-    @{ Name = "collector/catalog-api:$Version"; Dockerfile = 'src/Collector.Catalog.Api/Dockerfile' },
-    @{ Name = "collector/notifications-api:$Version"; Dockerfile = 'src/Collector.Notifications.Api/Dockerfile' })
+    @{ Name = "collector/catalog-api:$Version"; Dockerfile = 'src/Collector.Catalog.Api/Dockerfile'; Context = $root },
+    @{ Name = "collector/notifications-api:$Version"; Dockerfile = 'src/Collector.Notifications.Api/Dockerfile'; Context = $root },
+    # Keycloak pré-compilé : version propre, indépendante de celle des services
+    @{ Name = 'collector/keycloak:26.8.3-1'; Dockerfile = 'deploy/keycloak/Dockerfile'; Context = "$root\deploy\keycloak" })
 foreach ($image in $images) {
-    if ($BuildImages) {
-        Invoke-Native docker build -f "$root\$($image.Dockerfile)" -t $image.Name $root
+    # « docker images -q » : vide si l'image est absente, sans écrire sur stderr (fatal ici sous PowerShell 5.1)
+    $exists = & docker images -q $image.Name
+    if ($BuildImages -or -not $exists) {
+        Invoke-Native docker build -f "$root\$($image.Dockerfile)" -t $image.Name $image.Context
     }
     Invoke-Native minikube -p $ClusterProfile image load $image.Name
 }

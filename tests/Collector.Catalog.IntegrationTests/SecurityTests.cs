@@ -81,4 +81,44 @@ public sealed class SecurityTests(CatalogApiFixture fixture) : CatalogApiTestBas
 
         Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
     }
+
+    // Constat du scan DAST (OWASP ZAP, 19/12/2026) : un NUL dans un paramètre atteignait PostgreSQL, qui le refuse
+    // (« invalid byte sequence for encoding UTF8: 0x00 ») : erreur 500 déclenchable sans authentification.
+    [Theory]
+    [InlineData("%00")]
+    [InlineData("figurines%00")]
+    [InlineData("figurines'%20OR%20'1'='1")]
+    public async Task Invalid_category_filter_is_a_client_error_not_a_server_error(string category)
+    {
+        using var client = Api.CreateClient();
+
+        using var response = await client.GetAsync(new Uri($"/api/items?category={category}", UriKind.Relative));
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+        Assert.Equal("application/problem+json", response.Content.Headers.ContentType?.MediaType);
+    }
+
+    [Theory]
+    [InlineData("/api/items")]          // succès
+    [InlineData("/api/items?category=%00")] // erreur de validation
+    [InlineData("/api/inconnue")]       // 404
+    public async Task Security_headers_are_set_by_the_service_itself(string path)
+    {
+        using var client = Api.CreateClient();
+
+        using var response = await client.GetAsync(new Uri(path, UriKind.Relative));
+
+        Assert.Equal("nosniff", response.Headers.GetValues("X-Content-Type-Options").Single());
+        Assert.Equal("same-origin", response.Headers.GetValues("Cross-Origin-Resource-Policy").Single());
+    }
+
+    [Fact]
+    public async Task Nul_character_in_submitted_item_is_a_client_error_not_a_server_error()
+    {
+        using var client = Api.CreateClientFor(TestUsers.Alice);
+
+        using var response = await client.PostAsJsonAsync("/api/items", ItemRequests.Valid() with { Title = "Figurine\0 rare" });
+
+        Assert.Equal(HttpStatusCode.BadRequest, response.StatusCode);
+    }
 }

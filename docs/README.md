@@ -2,8 +2,8 @@
 
 | Phase | Document | Critères de la grille | État |
 |---|---|---|---|
-| 1. Processus | [01-indicateurs-qualite.md](01-indicateurs-qualite.md) | 6 | Rédigé (mesures 1 et 4 faites ; 2 et 3 à venir avec la CI de sécurité) |
-| 1. Processus | [02-devsecops-cicd.md](02-devsecops-cicd.md) | 4, 7 | Rédigé |
+| 1. Processus | [01-indicateurs-qualite.md](01-indicateurs-qualite.md) | 6 | Rédigé, mesures des 4 indicateurs faites (sauf p95 écriture) |
+| 1. Processus | [02-devsecops-cicd.md](02-devsecops-cicd.md) | 4, 7 | Rédigé ; pipeline mis en œuvre dans le dépôt (§ 2.5), pas encore exécuté sur GitHub |
 | 1. Processus | [03-competences-formation.md](03-competences-formation.md) | 9 | Rédigé |
 | 2. POC | [04-exigences-backlog.md](04-exigences-backlog.md) | 3 | Rédigé |
 | 2. POC | [05-architecture.md](05-architecture.md) | 2 | Rédigé |

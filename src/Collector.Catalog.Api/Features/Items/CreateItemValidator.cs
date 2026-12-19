@@ -18,11 +18,19 @@ public static class CreateItemValidator
         {
             errors["title"] = [$"Le titre doit contenir entre {ItemRules.TitleMinLength} et {ItemRules.TitleMaxLength} caractères."];
         }
+        else if (!ItemRules.IsCleanText(title, allowLineBreaks: false))
+        {
+            errors["title"] = [ForbiddenCharacters];
+        }
 
         var description = request.Description?.Trim() ?? string.Empty;
         if (description.Length is < ItemRules.DescriptionMinLength or > ItemRules.DescriptionMaxLength)
         {
             errors["description"] = [$"La description doit contenir entre {ItemRules.DescriptionMinLength} et {ItemRules.DescriptionMaxLength} caractères."];
+        }
+        else if (!ItemRules.IsCleanText(description, allowLineBreaks: true))
+        {
+            errors["description"] = [ForbiddenCharacters];
         }
 
         if (request.Price is not { } price || !ItemRules.IsValidPrice(price))
@@ -39,6 +47,10 @@ public static class CreateItemValidator
         {
             errors["categorySlug"] = ["La catégorie est obligatoire."];
         }
+        else if (!ItemRules.IsValidCategorySlug(request.CategorySlug))
+        {
+            errors["categorySlug"] = [InvalidCategory];
+        }
 
         var photos = request.PhotoUrls ?? [];
         if (photos.Count is < ItemRules.PhotosMin or > ItemRules.PhotosMax)
@@ -53,8 +65,12 @@ public static class CreateItemValidator
         return errors;
     }
 
+    internal const string ForbiddenCharacters = "Le texte contient des caractères de contrôle non autorisés.";
+    internal const string InvalidCategory = "Identifiant de catégorie invalide (minuscules, chiffres et tirets).";
+
     private static bool IsValidPhotoUrl(string? url) =>
         url is { Length: > 0 and <= ItemRules.PhotoUrlMaxLength }
+        && ItemRules.IsCleanText(url, allowLineBreaks: false)
         && Uri.TryCreate(url, UriKind.Absolute, out var uri)
         && uri.Scheme == Uri.UriSchemeHttps;
 }

@@ -91,16 +91,19 @@ internal sealed partial class PriceChangedConsumer(
         {
             telemetry.MessageConsumed("rejected");
             LogRejected(delivery.BasicProperties.MessageId ?? "(aucun)");
-            await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false);
+            await channel.BasicRejectAsync(delivery.DeliveryTag, requeue: false, CancellationToken.None);
             return;
         }
 
+        // Les accusés de réception (ack, nack, reject) ne sont jamais annulés, même pendant l'arrêt du service :
+        // un ack annulé après le commit ferait relivrer un message déjà traité (sans danger grâce à l'idempotence,
+        // mais inutile). Seul le traitement lui-même s'interrompt avec _stoppingToken.
         try
         {
             await using var scope = scopeFactory.CreateAsyncScope();
             var handler = scope.ServiceProvider.GetRequiredService<PriceChangedHandler>();
             await handler.HandleAsync(messageId, @event, _stoppingToken);
-            await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false);
+            await channel.BasicAckAsync(delivery.DeliveryTag, multiple: false, CancellationToken.None);
         }
         catch (Exception ex) when (ex is not OutOfMemoryException)
         {
@@ -108,7 +111,7 @@ internal sealed partial class PriceChangedConsumer(
             LogHandlingFailed(ex, messageId, delivery.Redelivered);
             if (channel.IsOpen)
             {
-                await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true);
+                await channel.BasicNackAsync(delivery.DeliveryTag, multiple: false, requeue: true, CancellationToken.None);
             }
         }
     }

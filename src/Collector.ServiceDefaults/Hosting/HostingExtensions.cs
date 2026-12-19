@@ -37,6 +37,29 @@ public static class HostingExtensions
     }
 
     /// <summary>
+    /// En-têtes de sécurité posés par le service lui-même (défense en profondeur : ils ne dépendent plus de la
+    /// configuration de l'Ingress). Constats du scan ZAP du 19/12/2026 sur les API appelées directement.
+    /// </summary>
+    /// <remarks>
+    /// <c>nosniff</c> : le navigateur ne réinterprète pas une réponse JSON comme un script ou du HTML.
+    /// <c>Cross-Origin-Resource-Policy: same-origin</c> : aucune page d'une autre origine ne peut inclure les
+    /// réponses (fuites de type Spectre). Le front web n'est pas gêné : ses appels <c>fetch</c> sont des requêtes
+    /// CORS, auxquelles CORP ne s'applique pas. (<c>same-site</c> était signalé comme trop permissif par ZAP.)
+    /// </remarks>
+    public static IApplicationBuilder UseCollectorSecurityHeaders(this IApplicationBuilder app) =>
+        app.Use((context, next) =>
+        {
+            context.Response.OnStarting(() =>
+            {
+                var headers = context.Response.Headers;
+                headers.XContentTypeOptions = "nosniff";
+                headers["Cross-Origin-Resource-Policy"] = "same-origin";
+                return Task.CompletedTask;
+            });
+            return next(context);
+        });
+
+    /// <summary>
     /// Sondes Kubernetes : liveness sans dépendance (redémarrer le pod ne répare pas une base indisponible),
     /// readiness avec les dépendances indispensables pour servir les requêtes.
     /// </summary>

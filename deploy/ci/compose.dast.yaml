@@ -1,0 +1,52 @@
+# Environnement éphémère du test de sécurité dynamique (DAST, OWASP ZAP) : surcouche de deploy/local/compose.yaml.
+# Les deux API tournent avec leurs images de production et ASPNETCORE_ENVIRONMENT=Production ; seule la description
+# OpenAPI est activée (OpenApi__Enabled), pour que ZAP connaisse toutes les routes et tous les paramètres.
+# Usage : deploy/ci/run-dast.sh (CI et poste développeur). Rien n'est exposé sur l'hôte : ZAP scanne depuis le réseau
+# Docker du projet.
+name: collector-dast
+
+services:
+  postgres:
+    ports: !reset []
+    volumes: !override
+      - ../local/postgres-init:/docker-entrypoint-initdb.d:ro
+
+  rabbitmq:
+    ports: !reset []
+
+  keycloak:
+    ports: !reset []
+
+  catalog-api:
+    build:
+      context: ../..
+      dockerfile: src/Collector.Catalog.Api/Dockerfile
+    image: collector/catalog-api:dast
+    environment: &api-env
+      ASPNETCORE_ENVIRONMENT: Production
+      OpenApi__Enabled: "true"
+      Database__MigrateOnStartup: "true"
+      Auth__Authority: http://keycloak:8080/realms/collector
+      Auth__RequireHttpsMetadata: "false"
+      ConnectionStrings__Catalog: Host=postgres;Database=catalog;Username=catalog_app;Password=dev-only-catalog-pwd;GSS Encryption Mode=Disable
+      ConnectionStrings__RabbitMq: amqp://catalog:dev-only-catalog-amqp-pwd@rabbitmq:5672/collector
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]
+
+  notifications-api:
+    build:
+      context: ../..
+      dockerfile: src/Collector.Notifications.Api/Dockerfile
+    image: collector/notifications-api:dast
+    environment:
+      <<: *api-env
+      ConnectionStrings__Notifications: Host=postgres;Database=notifications;Username=notifications_app;Password=dev-only-notifications-pwd;GSS Encryption Mode=Disable
+      ConnectionStrings__RabbitMq: amqp://notifications:dev-only-notifications-amqp-pwd@rabbitmq:5672/collector
+    depends_on:
+      postgres: { condition: service_healthy }
+      rabbitmq: { condition: service_healthy }
+    read_only: true
+    tmpfs: [/tmp]

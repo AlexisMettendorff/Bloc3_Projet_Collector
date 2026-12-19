@@ -40,10 +40,10 @@ flowchart LR
 | Couche | Composant | Version épinglée | Rôle |
 |---|---|---|---|
 | Entrée | Traefik (chart 43.3.1), cert-manager v1.22.0 | 3.x | HTTPS, redirection HTTP → HTTPS, certificats émis par une AC interne |
-| Applications | `catalog-api`, `notifications-api` | 0.2.1 | Images *chiseled* .NET 10 (sans shell ni gestionnaire de paquets), 137 Mo |
+| Applications | `catalog-api`, `notifications-api` | 0.2.2 | Images *chiseled* .NET 10 (sans shell ni gestionnaire de paquets), 137 Mo |
 | Données | CloudNativePG (chart 0.30.0) | PostgreSQL 18.7 | Une base et un rôle par service ; réplication synchrone |
 | Messagerie | RabbitMQ Cluster et Topology Operators v2.23.3 / v1.20.6 | RabbitMQ 4.3.4 | Topologie déclarée en CRD (vhost, exchanges, files, utilisateurs, permissions) |
-| Identité | Keycloak | 26.8.3 | Realm importé depuis le dépôt |
+| Identité | Keycloak, image `collector/keycloak:26.8.3-1` | 26.8.3 | Image pré-compilée (`kc.sh build` dans [deploy/keycloak/Dockerfile](../deploy/keycloak/Dockerfile)) : démarrage `--optimized`, système de fichiers en lecture seule ; realm importé depuis le dépôt |
 | Observabilité | OTel Collector (chart 0.185.0), Prometheus (31.3.1), Grafana (10.5.15), Jaeger | Jaeger 2.20.0 | Traces, métriques, tableau de bord provisionné *as code* |
 
 Un seul script, [`deploy/k8s/deploy.ps1`](../deploy/k8s/deploy.ps1), enchaîne les étapes dans l'ordre des
@@ -67,9 +67,9 @@ Il est **idempotent** : il a été relancé 5 fois pendant la mise au point, sur
 |---|---|---|
 | Secrets hors du dépôt | Mots de passe aléatoires de 32 caractères générés par `deploy.ps1` au premier passage, stockés uniquement dans des Secrets Kubernetes, puis réutilisés | Aucun secret de cluster dans Git ; les mots de passe `dev-only-*` ne servent qu'en local |
 | Moindre privilège des données | Un rôle PostgreSQL par service ; un utilisateur RabbitMQ par service, sans droit `configure` (catalog : écriture sur `catalog.events` uniquement ; notifications : lecture de sa seule file) | Testé en intégration (refus AMQP 403) |
-| Pods durcis | Pod Security Admission `restricted` sur `collector` et `identity` : non-root, `allowPrivilegeEscalation: false`, capabilities supprimées, seccomp `RuntimeDefault`, système de fichiers en lecture seule, jeton de compte de service non monté | Pods admis ; tout pod non conforme est refusé |
-| Isolation réseau | 17 NetworkPolicies : refus par défaut des flux entrants dans les 5 namespaces, puis ouverture flux par flux (ex. seul `collector` atteint PostgreSQL sur 5432, seul `ingress` atteint les API) | Parcours complet fonctionnel avec les politiques actives ; le test de charge a eu besoin d'une ouverture explicite (§ 7.4) |
-| Chiffrement | TLS en entrée (Traefik, TLS ≥ 1.2, suites AEAD, `sniStrict`) ; TLS entre services et PostgreSQL (`SSL Mode=Require`) | En-têtes HSTS et `nosniff` présents |
+| Pods durcis | Pod Security Admission `restricted` sur `collector` et `identity` : non-root, `allowPrivilegeEscalation: false`, capabilities supprimées, seccomp `RuntimeDefault`, système de fichiers en lecture seule (Keycloak compris depuis l'étape CI de sécurité), UID et GID ≥ 10000 (pas de collision avec un utilisateur de l'hôte), limites CPU, mémoire et stockage éphémère, jeton de compte de service non monté | Pods admis ; tout pod non conforme est refusé ; `trivy config` : 0 constat sur les manifests (exceptions justifiées dans `.trivyignore.yaml`, voir [02 § 2.5](02-devsecops-cicd.md)) |
+| Isolation réseau | 18 NetworkPolicies : refus par défaut des flux entrants dans les 5 namespaces, puis ouverture flux par flux (ex. seul `collector` atteint PostgreSQL sur 5432, seul `ingress` atteint les API) | Parcours complet fonctionnel avec les politiques actives ; le test de charge a eu besoin d'une ouverture explicite (§ 7.4) |
+| Chiffrement | TLS en entrée (Traefik, TLS ≥ 1.2, suites AEAD, `sniStrict`) ; TLS entre services et PostgreSQL (`SSL Mode=Require`) | En-têtes HSTS et `nosniff` présents ; `nosniff` et `Cross-Origin-Resource-Policy` sont aussi posés par les services eux-mêmes (constat OWASP ZAP), donc sans dépendre de l'Ingress |
 | Exposition minimale | Ingress limité aux routes publiques des API ; pour Keycloak, seuls `/realms/collector` et `/resources` sont exposés (console d'administration non exposée) ; limitation de débit (50 req/s par IP, 20 sur Keycloak) | — |
 | Disponibilité | 2 réplicas minimum, `PodDisruptionBudget` (`minAvailable: 1`), sondes *startup*, *readiness* et *liveness* | Le PDB autorise une seule interruption volontaire à la fois (`ALLOWED DISRUPTIONS = 1`) |
 
@@ -183,6 +183,8 @@ Chronologie de l'HPA au passage 1 (relevé toutes les 15 s et événements `Succ
 | D5 | Source Jaeger en erreur dans Grafana | Jaeger 2.21+ ne sert plus l'API HTTP interne (`/api/services`) qu'utilise Grafana 12.3 | Jaeger épinglé en 2.20.0 après test de 4 versions (404 en 2.21 et 2.22, 200 en 2.20) | Tester la compatibilité entre composants, pas seulement chaque version isolément |
 | D6 | Services nommés `Collector.Catalog.Api` au lieu de `catalog-api` dans les traces | `AddService()` écrasait la variable `OTEL_SERVICE_NAME` | Le code relit `OTEL_SERVICE_NAME` (le commentaire l'annonçait déjà) ; images passées en 0.2.1 | Vérifier le comportement réel de la configuration dans l'environnement cible |
 | D7 | PATCH en 400 et boucle de suivi sans fin dans les scripts | Windows PowerShell 5.1 retire les guillemets des arguments passés aux programmes natifs (JSON, filtres jsonpath) | Corps JSON passés par fichier ; jsonpath sans guillemets | Déjà rencontré en phase de développement : cela confirme la règle de ne pas passer de JSON en ligne de commande sous PS 5.1 |
+| D8 | Nouveau pod Keycloak jamais prêt pendant une mise à jour progressive | Pendant la mise à jour, l'ancien et le nouveau pod Keycloak forment un cluster (cache Infinispan, JGroups sur 7800/57800) : le refus par défaut bloquait ce flux, que le premier déploiement (un seul pod) n'avait pas révélé | Politique `allow-keycloak-cluster` (pods Keycloak entre eux, ports 7800 et 57800) | Une politique « refus par défaut » doit être testée dans tous les états du déploiement, mise à jour progressive comprise |
+| D9 | Message `libgssapi` au démarrage des API | Npgsql tente une négociation GSSAPI (Kerberos) avant TLS | `GSS Encryption Mode=Disable` dans les chaînes de connexion | Désactiver explicitement les mécanismes d'authentification inutilisés |
 
 ## 7.6 Écarts avec la production et points pour l'audit (phase 3)
 
@@ -195,4 +197,6 @@ Le tableau des écarts de dimensionnement est dans [deploy/k8s/README.md](../dep
 | Client `collector-cli` avec *password grant* | Flux déconseillé (OAuth 2.1) | Désactiver hors démonstration ; Authorization Code + PKCE pour le front |
 | Flux sortants non restreints | Exfiltration depuis un pod compromis | Politiques *egress* par namespace |
 | Le nom du pool Npgsql dans les métriques contient l'hôte, la base et l'utilisateur (pas le mot de passe) | Divulgation d'informations d'infrastructure via Prometheus | Nommer le pool (`Application Name`), restreindre l'accès à Prometheus |
-| Pas de limite CPU sur Jaeger et Prometheus | Un composant d'observabilité peut priver les autres pods de CPU | `LimitRange` par namespace |
+| Pas de limite CPU sur Prometheus (Jaeger corrigé à l'étape CI de sécurité) | Un composant d'observabilité peut priver les autres pods de CPU | `LimitRange` par namespace |
+| 3 CVE hautes non corrigées dans l'image Keycloak (OpenJDK, sqlite) | Exploitation si le composant vulnérable est atteignable | Suivi par le scan nocturne ; mise à jour dès publication du correctif (Dependabot) |
+| Images non signées, registres non restreints (KSV-0125 ignoré) | Déploiement d'une image altérée | Signature cosign en CI, politique d'admission Kyverno |

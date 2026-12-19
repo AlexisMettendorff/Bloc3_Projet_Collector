@@ -181,6 +181,24 @@ spec:
       ports:
         - { port: 8080, protocol: TCP }
 ---
+# Cluster Infinispan entre pods Keycloak (JGroups chiffré en mTLS, découverte par la base : JDBC_PING).
+# Indispensable dès 2 pods, y compris pendant une mise à jour progressive : sans cette règle, le nouveau pod
+# reste non prêt (« cluster health check DOWN ») et le déploiement se bloque.
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-keycloak-cluster, namespace: identity }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/name: keycloak }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { app.kubernetes.io/name: keycloak }
+      ports:
+        - { port: 7800, protocol: TCP }    # JGroups
+        - { port: 57800, protocol: TCP }   # détection de défaillance (FD_SOCK2)
+---
 # ---------- observability ----------
 apiVersion: networking.k8s.io/v1
 kind: NetworkPolicy

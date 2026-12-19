@@ -46,13 +46,22 @@ public static class ItemEndpoints
     }
 
     // US-01
-    internal static async Task<Ok<PagedResult<ItemSummary>>> ListPublishedItems(
+    internal static async Task<Results<Ok<PagedResult<ItemSummary>>, ValidationProblem>> ListPublishedItems(
         CatalogDbContext db,
         string? category,
         int? page,
         int? pageSize,
         CancellationToken ct)
     {
+        // Paramètre public et anonyme : validé avant toute requête SQL (un NUL provoquait une erreur 500, scan ZAP)
+        if (!string.IsNullOrEmpty(category) && !ItemRules.IsValidCategorySlug(category))
+        {
+            return TypedResults.ValidationProblem(new Dictionary<string, string[]>
+            {
+                ["category"] = [CreateItemValidator.InvalidCategory],
+            });
+        }
+
         var currentPage = Math.Max(page ?? 1, 1);
         var size = Math.Clamp(pageSize ?? DefaultPageSize, 1, MaxPageSize);
 

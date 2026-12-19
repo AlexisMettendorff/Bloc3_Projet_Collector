@@ -8,9 +8,12 @@
           <Format>cobertura,opencover</Format>
           <!-- Seul le code de production est mesuré -->
           <Include>[Collector.*.Api]*,[Collector.Contracts]*,[Collector.ServiceDefaults]*</Include>
-          <!-- Code généré : migrations EF Core, générateurs de source (OpenAPI, Regex) -->
+          <!-- Code généré : migrations EF Core, générateurs de source (OpenAPI, Regex, LoggerMessage : [GeneratedCode]).
+               Surtout PAS CompilerGeneratedAttribute : le compilateur l'appose aux machines à états des méthodes async
+               et au Program des instructions de niveau supérieur, qui seraient alors exclus de la mesure
+               (biais constaté le 19/12/2026 en comparant avec SonarQube, voir docs/01 § 1.5). -->
           <ExcludeByFile>**/Migrations/*.cs</ExcludeByFile>
-          <ExcludeByAttribute>GeneratedCodeAttribute,CompilerGeneratedAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>
+          <ExcludeByAttribute>GeneratedCodeAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>
           <SkipAutoProps>true</SkipAutoProps>
         </Configuration>
       </DataCollector>

@@ -38,10 +38,27 @@ public sealed class CreateItemValidatorTests
         { Valid() with { PhotoUrls = ["http://img.test/1.jpg"] }, "photoUrls" },
         { Valid() with { PhotoUrls = ["javascript:alert(1)"] }, "photoUrls" },
         { Valid() with { PhotoUrls = ["pas une url"] }, "photoUrls" },
+        // Caractères de contrôle (NUL refusé par PostgreSQL : erreur 500 trouvée par le scan ZAP)
+        { Valid() with { Title = "Figurine\0 Boba Fett" }, "title" },
+        { Valid() with { Title = "Figurine\u0007Boba Fett" }, "title" },
+        { Valid() with { Description = Valid().Description + "\0" }, "description" },
+        { Valid() with { CategorySlug = "figurines\0" }, "categorySlug" },
+        { Valid() with { CategorySlug = "Figurines" }, "categorySlug" },
+        { Valid() with { CategorySlug = "figurines'; --" }, "categorySlug" },
+        { Valid() with { PhotoUrls = ["https://img.test/1.jpg\0"] }, "photoUrls" },
     };
 
+    [Fact]
+    public void Line_breaks_and_tabs_are_allowed_in_description()
+    {
+        var request = Valid() with { Description = "Figurine originale de 1979.\r\nTrès bon état,\tavec sa boîte d'origine." };
+
+        Assert.Empty(CreateItemValidator.Validate(request));
+    }
+
     [Theory]
-    [MemberData(nameof(InvalidRequests))]
+    // CreateItemRequest n'est pas sérialisable par xUnit : les cas sont énumérés à l'exécution (xUnit1044)
+    [MemberData(nameof(InvalidRequests), DisableDiscoveryEnumeration = true)]
     public void Invalid_field_is_reported(CreateItemRequest request, string expectedField)
     {
         var errors = CreateItemValidator.Validate(request);

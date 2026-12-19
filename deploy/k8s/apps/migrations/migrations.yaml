@@ -18,12 +18,12 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1654
-        runAsGroup: 1654
+        runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
+        runAsGroup: 10001
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          image: collector/catalog-api:0.2.1
+          image: collector/catalog-api:0.2.2
           imagePullPolicy: IfNotPresent
           args: ["--migrate-only"]
           env:
@@ -40,8 +40,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits: { cpu: 500m, memory: 256Mi }
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
       volumes:
@@ -65,12 +65,12 @@ spec:
       automountServiceAccountToken: false
       securityContext:
         runAsNonRoot: true
-        runAsUser: 1654
-        runAsGroup: 1654
+        runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
+        runAsGroup: 10001
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          image: collector/notifications-api:0.2.1
+          image: collector/notifications-api:0.2.2
           imagePullPolicy: IfNotPresent
           args: ["--migrate-only"]
           env:
@@ -87,8 +87,8 @@ spec:
             readOnlyRootFilesystem: true
             capabilities: { drop: ["ALL"] }
           resources:
-            requests: { cpu: 100m, memory: 128Mi }
-            limits: { cpu: 500m, memory: 256Mi }
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
       volumes:
