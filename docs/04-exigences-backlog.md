@@ -62,7 +62,7 @@ Exigences non fonctionnelles principales : sécurité (paiement, RGPD), internat
 | RG-05 | 1 à 10 photos par article |
 | RG-06 | La catégorie doit exister (catégories créées par l'administrateur uniquement) |
 | RG-07 | Le titre et la description ne doivent contenir **ni email, ni numéro de téléphone, ni lien externe** (interdiction des transactions hors plateforme) |
-| RG-08 | Chaque catégorie a un **prix plafond** de revue : au-delà, l'article part en revue manuelle (le segment de Collector exclut le luxe ; un prix très élevé est suspect) |
+| RG-08 | Chaque catégorie a un **prix plafond** de revue : au-delà, l'article part en revue manuelle (le segment de Collector exclut le luxe ; un prix très élevé est suspect). La règle s'applique aussi à un changement de prix d'un article publié |
 | RG-09 | Le montant net du vendeur est égal au prix moins la commission de 5 %, arrondi au centime |
 | RG-10 | Seul le vendeur propriétaire modifie le prix d'un article, et seulement si l'article est publié ou en revue manuelle |
 | RG-11 | Chaque changement de prix est historisé (ancien prix, nouveau prix, date) et publié sous forme d'événement `ItemPriceChanged` |
@@ -79,6 +79,7 @@ stateDiagram-v2
     RevueManuelle --> Publié : validation admin (hors POC)
     RevueManuelle --> Refusé : refus admin (hors POC)
     Publié --> Publié : changement de prix (RG-11)
+    Publié --> RevueManuelle : nouveau prix > plafond (RG-08)
     Refusé --> [*]
 ```
 
@@ -220,17 +221,17 @@ Fonctionnalité: Modifier le prix d'un article
     Quand "alice" modifie le prix à 95,00 €
     Alors le prix de l'article est de 95,00 €
     Et l'historique des prix contient le passage de 120,00 € à 95,00 €
-    Et un événement "ItemPriceChanged" est publié avec l'ancien et le nouveau prix
+    Et un événement "ItemPriceChanged" est émis avec l'ancien et le nouveau prix
 
   Scénario: Un autre vendeur ne peut pas modifier le prix
-    Étant donné un article publié appartenant au vendeur "alice"
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
     Quand le vendeur "bob" modifie le prix de cet article
     Alors la requête est refusée avec le code 403
     Et le prix de l'article est inchangé
-    Et aucun événement n'est publié
+    Et aucun événement n'est émis
 
   Scénario: Un nouveau prix invalide est rejeté
-    Étant donné un article publié appartenant au vendeur "alice"
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
     Quand "alice" modifie le prix à 0 €
     Alors la requête est refusée avec le code 400
 
@@ -238,7 +239,17 @@ Fonctionnalité: Modifier le prix d'un article
     Étant donné un article "Refusé" appartenant au vendeur "alice"
     Quand "alice" modifie le prix
     Alors la requête est refusée avec le code 409
+
+  Scénario: Une hausse au-delà du plafond renvoie l'article en revue manuelle
+    Étant donné un article publié au prix de 120,00 € appartenant au vendeur "alice"
+    Quand "alice" modifie le prix à 9 000,00 €
+    Alors l'article a le statut "En revue manuelle"
+    Et il n'apparaît pas dans le catalogue public
 ```
+
+« Émis » signifie que l'événement est écrit dans l'*outbox*, dans la même transaction que le nouveau prix ; sa publication sur RabbitMQ est asynchrone (voir [05-architecture.md](05-architecture.md), §5.5).
+
+Le dernier scénario a été ajouté pendant le développement : sans lui, un vendeur pouvait **contourner le contrôle automatique** en publiant un article à bas prix, puis en augmentant fortement son prix.
 
 ### US-05 — Suivre un article
 
@@ -331,10 +342,10 @@ Paiement et commandes (le calcul de la commission est implémenté, l'encaisseme
 
 | US | Règles | Tests d'acceptation | Tests unitaires principaux |
 |---|---|---|---|
-| US-01 | RG-12 | `ConsulterCatalogue.feature` | — |
-| US-02 | RG-01 à RG-06, RG-09 | `MettreEnVente.feature` | Validation d'article, calcul du net vendeur |
-| US-03 | RG-07, RG-08 | `ControleAutomatique.feature` | Détecteur de coordonnées, règle de plafond |
-| US-04 | RG-03, RG-10, RG-11 | `ModifierPrix.feature` | Transitions d'état, historisation |
+| US-01 | RG-12 | [`US01_ConsulterCatalogue.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US01_ConsulterCatalogue.feature) (4 scénarios) | — |
+| US-02 | RG-01 à RG-06, RG-09 | [`US02_MettreEnVente.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US02_MettreEnVente.feature) (10) | `CreateItemValidatorTests`, `CommissionTests` |
+| US-03 | RG-07, RG-08 | [`US03_ControleAutomatique.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US03_ControleAutomatique.feature) (5) | `ContactInfoDetectorTests`, `ItemTests` |
+| US-04 | RG-03, RG-08, RG-10, RG-11 | [`US04_ModifierPrix.feature`](../tests/Collector.Catalog.AcceptanceTests/Features/US04_ModifierPrix.feature) (5) | `ItemTests` (transitions, historique, événement) |
 | US-05 | — | `SuivreArticle.feature` | — |
 | US-06 | — | `NotificationPrix.feature` | Idempotence du consommateur |
 | US-07 | — | `TransmissionAntiFraude.feature` | — |

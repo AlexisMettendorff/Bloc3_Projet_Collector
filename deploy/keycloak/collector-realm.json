@@ -1,0 +1,121 @@
+{
+  "realm": "collector",
+  "displayName": "Collector.shop",
+  "enabled": true,
+  "sslRequired": "external",
+  "registrationAllowed": true,
+  "registrationEmailAsUsername": false,
+  "loginWithEmailAllowed": true,
+  "duplicateEmailsAllowed": false,
+  "resetPasswordAllowed": true,
+  "verifyEmail": false,
+  "bruteForceProtected": true,
+  "failureFactor": 5,
+  "waitIncrementSeconds": 60,
+  "maxFailureWaitSeconds": 900,
+  "accessTokenLifespan": 300,
+  "ssoSessionIdleTimeout": 1800,
+  "passwordPolicy": "length(12) and notUsername and notEmail",
+  "internationalizationEnabled": true,
+  "supportedLocales": ["fr", "en"],
+  "defaultLocale": "fr",
+  "roles": {
+    "realm": [
+      { "name": "buyer", "description": "Acheteur" },
+      { "name": "seller", "description": "Vendeur particulier" },
+      { "name": "admin", "description": "Administrateur du back-office" }
+    ]
+  },
+  "clients": [
+    {
+      "clientId": "collector-api",
+      "name": "API Collector (audience des jetons)",
+      "enabled": true,
+      "publicClient": false,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": false,
+      "serviceAccountsEnabled": false,
+      "secret": "**********"
+    },
+    {
+      "clientId": "collector-web",
+      "name": "Front web et documentation d'API (Authorization Code + PKCE)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": true,
+      "directAccessGrantsEnabled": false,
+      "implicitFlowEnabled": false,
+      "redirectUris": ["http://localhost:5261/*", "https://collector.local/*"],
+      "webOrigins": ["+"],
+      "attributes": { "pkce.code.challenge.method": "S256", "post.logout.redirect.uris": "+" },
+      "protocolMappers": [
+        {
+          "name": "audience collector-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "collector-api", "access.token.claim": "true", "id.token.claim": "false", "introspection.token.claim": "true" }
+        },
+        {
+          "name": "realm roles (claim roles)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "multivalued": "true", "claim.name": "roles", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false", "introspection.token.claim": "true" }
+        }
+      ]
+    },
+    {
+      "clientId": "collector-cli",
+      "name": "DÉMO / TESTS DE CHARGE UNIQUEMENT - mot de passe direct (désactivé en production)",
+      "enabled": true,
+      "publicClient": true,
+      "standardFlowEnabled": false,
+      "directAccessGrantsEnabled": true,
+      "protocolMappers": [
+        {
+          "name": "audience collector-api",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-audience-mapper",
+          "config": { "included.client.audience": "collector-api", "access.token.claim": "true", "id.token.claim": "false", "introspection.token.claim": "true" }
+        },
+        {
+          "name": "realm roles (claim roles)",
+          "protocol": "openid-connect",
+          "protocolMapper": "oidc-usermodel-realm-role-mapper",
+          "config": { "multivalued": "true", "claim.name": "roles", "jsonType.label": "String", "access.token.claim": "true", "id.token.claim": "false", "userinfo.token.claim": "false", "introspection.token.claim": "true" }
+        }
+      ]
+    }
+  ],
+  "users": [
+    {
+      "username": "alice",
+      "enabled": true,
+      "email": "alice@collector.test",
+      "emailVerified": true,
+      "firstName": "Alice",
+      "lastName": "Martin",
+      "credentials": [{ "type": "password", "value": "alice-dev-password", "temporary": false }],
+      "realmRoles": ["seller", "buyer"]
+    },
+    {
+      "username": "bob",
+      "enabled": true,
+      "email": "bob@collector.test",
+      "emailVerified": true,
+      "firstName": "Bob",
+      "lastName": "Durand",
+      "credentials": [{ "type": "password", "value": "bob-dev-password", "temporary": false }],
+      "realmRoles": ["seller"]
+    },
+    {
+      "username": "claire",
+      "enabled": true,
+      "email": "claire@collector.test",
+      "emailVerified": true,
+      "firstName": "Claire",
+      "lastName": "Petit",
+      "credentials": [{ "type": "password", "value": "claire-dev-password", "temporary": false }],
+      "realmRoles": ["buyer"]
+    }
+  ]
+}

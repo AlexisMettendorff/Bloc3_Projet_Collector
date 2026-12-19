@@ -20,20 +20,38 @@ jobs:
         with:
           global-json-file: global.json
 
+      - name: Restauration des outils (dotnet-ef, ReportGenerator)
+        run: dotnet tool restore
+
       - name: Restore (avec audit NuGet des vulnérabilités)
         run: dotnet restore Collector.slnx
 
-      - name: Build
+      - name: Build (analyseurs, warnings = erreurs)
         run: dotnet build Collector.slnx --no-restore -c Release
 
+      # Unitaires, intégration (PostgreSQL via Testcontainers : Docker est disponible sur le runner)
+      # et acceptation (Reqnroll / Gherkin)
       - name: Tests (+ couverture)
         run: >
           dotnet test Collector.slnx --no-build -c Release
-          --collect:"XPlat Code Coverage"
+          --settings tests/coverage.runsettings
           --results-directory ./TestResults
           --logger trx
 
-      - name: Publication des résultats de tests
+      - name: Rapport de couverture fusionné
+        if: always()
+        run: >
+          dotnet reportgenerator
+          "-reports:TestResults/**/coverage.cobertura.xml"
+          "-targetdir:TestResults/coverage-report"
+          "-reporttypes:Html;MarkdownSummaryGithub;Cobertura"
+          "-classfilters:-Microsoft.AspNetCore.OpenApi.Generated*;-System.*"
+
+      - name: Résumé de couverture dans le job
+        if: always()
+        run: cat TestResults/coverage-report/SummaryGithub.md >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Publication des résultats de tests et de couverture
         if: always()
         uses: actions/upload-artifact@v4
         with:

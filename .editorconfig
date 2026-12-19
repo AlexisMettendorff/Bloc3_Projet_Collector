@@ -31,6 +31,10 @@ dotnet_naming_symbols.private_fields.applicable_accessibilities = private
 dotnet_naming_style.underscore_camel.required_prefix = _
 dotnet_naming_style.underscore_camel.capitalization = camel_case
 
+[src/**/Migrations/*.cs]
+# Migrations EF Core générées par l'outil : exclues des analyseurs
+generated_code = true
+
 [tests/**.cs]
 # Les noms de méthodes de test utilisent des underscores (Given_When_Then)
 dotnet_diagnostic.CA1707.severity = none

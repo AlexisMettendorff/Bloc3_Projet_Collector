@@ -98,8 +98,8 @@ il ne serait pas suivi dans la durée.
 
 | Indicateur | Mesure | Seuil | Statut | Axe d'amélioration identifié |
 |---|---|---|---|---|
-| 1. Couverture code nouveau | _à mesurer_ | ≥ 80 % | | |
-| 1. Critères d'acceptation au vert | _à mesurer_ | 100 % | | |
+| 1. Couverture code nouveau (service Catalog, US-01 à US-04, 19/12/2026) | **96,9 % des lignes, 93,7 % des branches** (104 tests : 63 unitaires, 17 d'intégration, 24 d'acceptation) | ≥ 80 % | ✅ | Branches non couvertes : délai dépassé du détecteur de coordonnées (ReDoS), erreur de concurrence → ajouter un test de texte pathologique. Première mesure brute à **69,6 %** : le code généré (OpenAPI, Regex) faussait l'indicateur → exclu par `tests/coverage.runsettings` |
+| 1. Critères d'acceptation au vert | **24/24 scénarios Gherkin** (US-01 à US-04) | 100 % | ✅ | Un scénario ajouté en cours de développement (hausse de prix au-delà du plafond) : faille de contournement du contrôle détectée en écrivant les tests |
 | 2. Note de maintenabilité / ratio de dette | _à mesurer_ | A / ≤ 5 % | | |
 | 2. Duplication | _à mesurer_ | < 3 % | | |
 | 3. Vulnérabilités critiques/hautes | _à mesurer_ | 0 | | |

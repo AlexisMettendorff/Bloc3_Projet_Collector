@@ -195,7 +195,7 @@ Chaque service a sa propre base logique dans le cluster PostgreSQL, avec son pro
 
 | Service | Tables |
 |---|---|
-| Catalog | `categories` (avec prix plafond de revue), `items` (statut, prix, frais de port, vendeur, motif de refus), `item_photos`, `price_history`, `outbox_messages` |
+| Catalog | `categories` (avec prix plafond de revue), `items` (statut, prix, frais de port, vendeur, motif de refus, URL des photos en `text[]`, jeton de concurrence `xmin`), `price_changes`, `outbox_messages` (charge utile `jsonb`, index partiel sur les messages non publiés) |
 | Notifications | `subscriptions` (acheteur suit article), `notifications`, `processed_messages` (idempotence) |
 | Keycloak | Schéma géré par Keycloak |
 

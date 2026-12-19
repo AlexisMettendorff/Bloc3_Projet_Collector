@@ -1,0 +1,35 @@
+# Environnement de développement local : PostgreSQL + Keycloak.
+# Usage : docker compose -f deploy/local/compose.yaml up -d
+# Les mots de passe ci-dessous sont réservés au poste de développement.
+name: collector-dev
+
+services:
+  postgres:
+    image: postgres:18.7-alpine
+    environment:
+      POSTGRES_DB: catalog
+      POSTGRES_USER: catalog_app
+      POSTGRES_PASSWORD: dev-only-catalog-pwd
+    ports:
+      - "127.0.0.1:5432:5432"
+    volumes:
+      - pgdata:/var/lib/postgresql
+    healthcheck:
+      test: ["CMD-SHELL", "pg_isready -U catalog_app -d catalog"]
+      interval: 5s
+      retries: 10
+
+  keycloak:
+    image: quay.io/keycloak/keycloak:26.8.3
+    command: ["start-dev", "--import-realm"]
+    environment:
+      KC_BOOTSTRAP_ADMIN_USERNAME: admin
+      KC_BOOTSTRAP_ADMIN_PASSWORD: dev-only-admin-pwd
+      KC_HEALTH_ENABLED: "true"
+    ports:
+      - "127.0.0.1:8081:8080"
+    volumes:
+      - ../keycloak/collector-realm.json:/opt/keycloak/data/import/collector-realm.json:ro
+
+volumes:
+  pgdata:

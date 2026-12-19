@@ -5,7 +5,9 @@
     <Project Path="src/Collector.Notifications.Api/Collector.Notifications.Api.csproj" />
   </Folder>
   <Folder Name="/tests/">
+    <Project Path="tests/Collector.Catalog.AcceptanceTests/Collector.Catalog.AcceptanceTests.csproj" />
     <Project Path="tests/Collector.Catalog.IntegrationTests/Collector.Catalog.IntegrationTests.csproj" />
+    <Project Path="tests/Collector.Catalog.Testing/Collector.Catalog.Testing.csproj" />
     <Project Path="tests/Collector.Catalog.UnitTests/Collector.Catalog.UnitTests.csproj" />
   </Folder>
 </Solution>
