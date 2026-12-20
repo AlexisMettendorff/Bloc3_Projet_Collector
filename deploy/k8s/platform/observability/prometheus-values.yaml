@@ -1,8 +1,33 @@
 # Prometheus (chart prometheus-community/prometheus 31.3.1) : serveur seul + kube-state-metrics.
 # Collecte par annotations de pods (prometheus.io/scrape) : OpenTelemetry Collector (métriques des services),
-# PostgreSQL (exporteur CloudNativePG), RabbitMQ (plugin prometheus), Traefik ; cAdvisor pour le CPU et la mémoire des pods.
+# PostgreSQL (exporteur CloudNativePG), RabbitMQ (plugin prometheus), Traefik, Keycloak ; cAdvisor pour le CPU et la
+# mémoire des pods. Règles d'alerte de sécurité et d'exploitation, routées par Alertmanager (R-08, docs/08).
 alertmanager:
-  enabled: false
+  enabled: true
+  fullnameOverride: alertmanager
+  persistence:
+    size: 256Mi
+  resources:
+    requests: { cpu: 10m, memory: 32Mi }
+    limits: { memory: 64Mi }
+  config:
+    global: {}
+    route:
+      receiver: equipe
+      group_by: [alertname, severity]
+      group_wait: 30s
+      group_interval: 5m
+      repeat_interval: 4h
+    # Bac à sable : récepteur sans destination (les alertes restent consultables dans Alertmanager).
+    # Production : canal Teams de l'équipe (Office 365 de l'entreprise), par un workflow Power Automate ;
+    # l'URL du webhook est un secret monté dans le pod, jamais une valeur du dépôt :
+    #   receivers:
+    #     - name: equipe
+    #       msteamsv2_configs:
+    #         - webhook_url_file: /etc/alertmanager/secrets/teams-webhook/url
+    #           send_resolved: true
+    receivers:
+      - name: equipe
 prometheus-pushgateway:
   enabled: false
 prometheus-node-exporter:
@@ -31,3 +56,80 @@ configmapReload:
     resources:
       requests: { cpu: 5m, memory: 16Mi }
       limits: { memory: 32Mi }
+
+# Règles d'alerte (R-08). Seuils de départ, à ajuster sur le trafic réel ; chaque alerte renvoie au constat de l'audit.
+serverFiles:
+  alerting_rules.yml:
+    groups:
+      - name: collector-securite
+        rules:
+          - alert: ConnexionsEnEchecEnSerie
+            # Hausse sur 5 min, en comptant aussi les séries apparues pendant la fenêtre : increase() ignore la
+            # première valeur d'un compteur, si bien qu'une rafale de quelques secondes (attaque automatisée)
+            # passerait inaperçue. « * 1 » retire le nom de la métrique pour que « or » apparie les séries.
+            expr: >-
+              sum by (realm) (
+                clamp_min(keycloak_user_events_total{event="login", error!=""} - keycloak_user_events_total{event="login", error!=""} offset 5m, 0)
+                or keycloak_user_events_total{event="login", error!=""} * 1
+              ) >= 10
+            labels: { severity: critical }
+            annotations:
+              summary: "Échecs de connexion en série sur le realm {{ $labels.realm }}"
+              description: "{{ $value }} échecs en 5 min : force brute ou bourrage d'identifiants probable (A-03, A-08)."
+          - alert: ComptesVerrouilles
+            expr: >-
+              sum by (realm) (
+                clamp_min(keycloak_user_events_total{error="user_temporarily_disabled"} - keycloak_user_events_total{error="user_temporarily_disabled"} offset 5m, 0)
+                or keycloak_user_events_total{error="user_temporarily_disabled"} * 1
+              ) > 0
+            labels: { severity: warning }
+            annotations:
+              summary: "Comptes temporairement verrouillés sur le realm {{ $labels.realm }}"
+              description: "Tentatives sur des comptes verrouillés : attaque ciblée ou blocage volontaire d'un compte (A-08)."
+          - alert: RefusDAccesEleves
+            expr: sum by (job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"401|403"}[5m])) > 1
+            for: 5m
+            labels: { severity: warning }
+            annotations:
+              summary: "Refus d'accès en nombre sur {{ $labels.job }}"
+              description: "Plus d'un 401 ou 403 par seconde depuis 5 min : jetons forgés, expirés ou rejoués, ou élévation de privilèges tentée."
+          - alert: LimiteDeDebitAtteinte
+            expr: sum by (service) (rate(traefik_service_requests_total{code="429"}[5m])) > 1
+            for: 2m
+            labels: { severity: warning }
+            annotations:
+              summary: "Limite de débit de l'Ingress atteinte ({{ $labels.service }})"
+              description: "Rafale refusée par Traefik : abus ou client défaillant (A-08)."
+          - alert: QuotaUtilisateurDepasse
+            expr: >-
+              sum by (job) (
+                clamp_min(aspnetcore_rate_limiting_requests_total{aspnetcore_rate_limiting_result!="acquired"} - aspnetcore_rate_limiting_requests_total{aspnetcore_rate_limiting_result!="acquired"} offset 10m, 0)
+                or aspnetcore_rate_limiting_requests_total{aspnetcore_rate_limiting_result!="acquired"} * 1
+              ) > 0
+            labels: { severity: info }
+            annotations:
+              summary: "Quota d'écritures d'un compte dépassé ({{ $labels.job }})"
+              description: "Un compte écrit au-delà de sa limite (R-07) : automatisation ou compte compromis."
+      - name: collector-exploitation
+        rules:
+          - alert: ErreursServeur
+            expr: >-
+              sum by (job) (rate(http_server_request_duration_seconds_count{http_response_status_code=~"5.."}[5m]))
+              / sum by (job) (rate(http_server_request_duration_seconds_count[5m])) > 0.05
+            for: 5m
+            labels: { severity: critical }
+            annotations:
+              summary: "Plus de 5 % d'erreurs serveur sur {{ $labels.job }}"
+              description: "Taux d'erreurs 5xx : {{ $value | humanizePercentage }}."
+          - alert: OutboxEnEchec
+            expr: increase(collector_outbox_failures_total[10m]) > 0
+            labels: { severity: warning }
+            annotations:
+              summary: "Publication des événements en échec (outbox)"
+              description: "RabbitMQ indisponible ou message refusé : les notifications de prix sont retardées."
+          - alert: MessagesRejetes
+            expr: increase(collector_messages_consumed_total{outcome="rejected"}[10m]) > 0
+            labels: { severity: warning }
+            annotations:
+              summary: "Messages mis en dead-letter par le service Notifications"
+              description: "Message illisible ou invalide : à examiner dans la file de dead-letter."

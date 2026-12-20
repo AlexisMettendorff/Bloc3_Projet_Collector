@@ -2,6 +2,7 @@ using System.Security.Claims;
 using Collector.Catalog.Api.Domain;
 using Collector.Catalog.Api.Infrastructure;
 using Collector.Contracts.Events;
+using Collector.ServiceDefaults.Hosting;
 using Collector.ServiceDefaults.Security;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
@@ -28,11 +29,13 @@ public static class ItemEndpoints
             .WithSummary("US-01 — Détail d'un article");
 
         items.MapPost("/", CreateItem)
+            .RequireRateLimiting(RateLimitingExtensions.UserWritesPolicy)
             .RequireAuthorization(Policies.Seller)
             .WithName("CreateItem")
             .WithSummary("US-02/US-03 — Mettre un article en vente (contrôle automatique)");
 
         items.MapPatch("/{id:guid}/price", ChangePrice)
+            .RequireRateLimiting(RateLimitingExtensions.UserWritesPolicy)
             .RequireAuthorization(Policies.Seller)
             .WithName("ChangeItemPrice")
             .WithSummary("US-04 — Modifier le prix d'un article");

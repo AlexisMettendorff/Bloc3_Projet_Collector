@@ -4,6 +4,39 @@
 # Dimensionnement Minikube : 2 instances (primaire + réplica). Cible production : 3 instances réparties sur
 # 3 zones avec "dataDurability: required" (RPO = 0, mesuré en E2). Avec 2 instances, "preferred" évite de
 # bloquer les écritures pendant le redémarrage de l'unique réplica.
+#
+# TLS (R-06, docs/08) : certificat serveur émis par l'AC interne (cert-manager) au lieu de l'AC propre à CNPG,
+# afin que les clients le vérifient entièrement (VerifyFull : AC ET nom d'hôte) avec la même AC que les autres
+# flux internes. cert-manager le renouvelle ; le label cnpg.io/reload le fait recharger par PostgreSQL.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pg-server-tls
+  namespace: data
+spec:
+  secretName: pg-server-tls
+  secretTemplate:
+    labels: { cnpg.io/reload: "" }
+  issuerRef: { name: collector-ca, kind: ClusterIssuer }
+  commonName: pg-rw.data.svc
+  dnsNames:
+    - pg-rw
+    - pg-rw.data
+    - pg-rw.data.svc
+    - pg-rw.data.svc.cluster.local
+    - pg-r
+    - pg-r.data
+    - pg-r.data.svc
+    - pg-r.data.svc.cluster.local
+    - pg-ro
+    - pg-ro.data
+    - pg-ro.data.svc
+    - pg-ro.data.svc.cluster.local
+  usages: [server auth]
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+---
 apiVersion: postgresql.cnpg.io/v1
 kind: Cluster
 metadata:
@@ -12,6 +45,10 @@ metadata:
 spec:
   instances: 2
   imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  certificates:
+    serverTLSSecret: pg-server-tls
+    # Le secret émis par cert-manager contient aussi ca.crt, l'AC qui l'a signé
+    serverCASecret: pg-server-tls
   # Sauvegardes (R-04, docs/08) : archivage continu des WAL + sauvegarde de base quotidienne, par le plugin
   # Barman Cloud (l'intégration native barmanObjectStore disparaît en CloudNativePG 1.32)
   plugins:

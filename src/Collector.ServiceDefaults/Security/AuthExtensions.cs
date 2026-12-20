@@ -63,6 +63,16 @@ public static class AuthExtensions
 
                 o.Audience = auth.Audience;
                 o.RequireHttpsMetadata = auth.RequireHttpsMetadata;
+                // Métadonnées et JWKS lus en HTTPS auprès de Keycloak, certificat vérifié par l'AC interne (R-06)
+                if (InternalCertificateAuthority.CreateValidator(configuration) is { } validator)
+                {
+                    o.BackchannelHttpHandler = new SocketsHttpHandler
+                    {
+                        SslOptions = { RemoteCertificateValidationCallback = validator },
+                        PooledConnectionLifetime = TimeSpan.FromMinutes(5),
+                    };
+                }
+
                 // Conserve les noms de claims OIDC ("sub", "roles"…) sans les traduire en URI WS-*
                 o.MapInboundClaims = false;
                 o.TokenValidationParameters.NameClaimType = "preferred_username";

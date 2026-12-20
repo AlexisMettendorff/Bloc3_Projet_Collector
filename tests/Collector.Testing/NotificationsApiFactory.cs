@@ -33,6 +33,9 @@ public sealed class NotificationsApiFactory(string rabbitMqUri) : WebApplication
         builder.UseSetting("ConnectionStrings:Notifications", _postgres.GetConnectionString());
         builder.UseSetting("ConnectionStrings:RabbitMq", rabbitMqUri);
         builder.UseSetting("Database:MigrateOnStartup", "true");
+        // Les tests partagent un hôte et écrivent beaucoup avec les mêmes comptes : limite par utilisateur relevée
+        // (RateLimitingTests la réduit pour la vérifier)
+        builder.UseSetting("RateLimiting:UserWrites:PermitLimit", "100000");
         TestAuthentication.Configure(builder);
     }
 

@@ -9,7 +9,9 @@
   4. Données et messagerie : PostgreSQL (CNPG), RabbitMQ et sa topologie (vhost, exchanges, files, utilisateurs).
   5. Keycloak : realm dérivé de deploy/keycloak/collector-realm.json sans comptes ni clients de démonstration,
      puis configuration idempotente (deploy/keycloak/configure-cluster.sh).
-  6. Migrations EF Core (Jobs), puis services applicatifs, Ingress et NetworkPolicies.
+  6. Migrations EF Core (Jobs), puis services applicatifs, Ingress et NetworkPolicies (entrée et sortie,
+     règles vers l'API Kubernetes générées selon l'adresse du cluster).
+  Sécurité (docs/08) : AC interne recopiée pour les flux TLS internes (R-06), registres autorisés (R-09).
 
 .EXAMPLE
   # Depuis la racine du dépôt, cluster déjà démarré (voir deploy/k8s/README.md) :
@@ -18,11 +20,14 @@
 [CmdletBinding()]
 param(
     [string] $ClusterProfile = 'collector-sandbox',
-    [string] $Version = '0.2.3',
+    # Tag immuable : « minikube image load » ne remplace pas une image déjà chargée sous le même tag (incident D15)
+    [string] $Version = '0.2.5',
     # Reconstruit les images avec le Docker de l'hôte avant de les charger dans Minikube
     [switch] $BuildImages,
     # Ne réinstalle pas les charts de plateforme et d'observabilité
-    [switch] $SkipPlatform
+    [switch] $SkipPlatform,
+    # Haute disponibilité de Keycloak (R-10) : 2 pods. 1 sur un poste de moins de 16 Go de RAM (incident D14)
+    [ValidateRange(1, 3)] [int] $KeycloakReplicas = 2
 )
 
 $ErrorActionPreference = 'Stop'
@@ -59,6 +64,37 @@ function Invoke-Helm { Invoke-Native helm @args }
 function Set-Manifest([string] $yaml) {
     $yaml | & $kubectl apply -f -
     if ($LASTEXITCODE -ne 0) { throw 'kubectl apply a échoué' }
+}
+
+# Sortie vers l'API Kubernetes pour les seuls pods qui en ont besoin (R-05) : les instances CNPG (gestionnaire
+# d'instance, plugin de sauvegarde). Les adresses dépendent du cluster : IP du service kubernetes (avant
+# traduction) et adresses réelles du serveur d'API (après traduction, celles que Calico voit), sur leurs ports.
+function Set-ApiServerEgressPolicy {
+    $svc = & $kubectl get service kubernetes -n default -o json | Out-String | ConvertFrom-Json
+    $slices = & $kubectl get endpointslice -n default -l kubernetes.io/service-name=kubernetes -o json |
+        Out-String | ConvertFrom-Json
+    $rules = @("    - to: [{ ipBlock: { cidr: $($svc.spec.clusterIP)/32 } }]",
+               "      ports: [{ port: $($svc.spec.ports[0].port), protocol: TCP }]")
+    foreach ($slice in $slices.items) {
+        foreach ($endpoint in $slice.endpoints) {
+            foreach ($address in $endpoint.addresses) {
+                $rules += "    - to: [{ ipBlock: { cidr: $address/32 } }]"
+                $rules += "      ports: [{ port: $($slice.ports[0].port), protocol: TCP }]"
+            }
+        }
+    }
+    if ($rules.Count -lt 4) { throw "Adresse du serveur d'API introuvable" }
+    Set-Manifest @"
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-apiserver, namespace: data }
+spec:
+  podSelector:
+    matchExpressions: [{ key: cnpg.io/cluster, operator: Exists }]
+  policyTypes: [Egress]
+  egress:
+$($rules -join "`n")
+"@
 }
 
 # Crée (ou remplace) une ConfigMap à partir d'un fichier, sans transiter par le pipeline PowerShell
@@ -156,6 +192,8 @@ if (-not $SkipPlatform) {
 
 Write-Step 'Namespaces (Pod Security Admission)'
 Invoke-Kubectl apply -f "$k8s\apps\00-namespaces.yaml"
+# R-09 : seules les images de Collector.shop sont admises dans les namespaces collector et identity
+Invoke-Kubectl apply -f "$k8s\apps\05-admission-policy.yaml"
 
 Write-Step 'Secrets (générés s''ils n''existent pas)'
 Set-SharedCredential 'catalog_app' @(
@@ -215,7 +253,7 @@ $images = @(
     @{ Name = "collector/catalog-api:$Version"; Dockerfile = 'src/Collector.Catalog.Api/Dockerfile'; Context = $root },
     @{ Name = "collector/notifications-api:$Version"; Dockerfile = 'src/Collector.Notifications.Api/Dockerfile'; Context = $root },
     # Keycloak pré-compilé : version propre, indépendante de celle des services
-    @{ Name = 'collector/keycloak:26.8.3-1'; Dockerfile = 'deploy/keycloak/Dockerfile'; Context = "$root\deploy\keycloak" })
+    @{ Name = 'collector/keycloak:26.8.3-2'; Dockerfile = 'deploy/keycloak/Dockerfile'; Context = "$root\deploy\keycloak" })
 foreach ($image in $images) {
     # « docker images -q » : vide si l'image est absente, sans écrire sur stderr (fatal ici sous PowerShell 5.1)
     $exists = & docker images -q $image.Name
@@ -242,6 +280,27 @@ metadata:
 data:
   ca.crt: $backupCa
 "@
+
+# R-06 : AC interne (certificat public seul, jamais la clé) recopiée là où des clients vérifient des serveurs
+# internes : services et migrations (PostgreSQL, RabbitMQ, Keycloak), Keycloak (PostgreSQL), Traefik vers Keycloak,
+# opérateur de topologie RabbitMQ (API de gestion en HTTPS)
+$internalCa = & $kubectl get secret collector-sandbox-ca -n cert-manager -o 'jsonpath={.data.ca\.crt}'
+if (-not $internalCa) { throw 'AC interne introuvable (secret collector-sandbox-ca)' }
+foreach ($namespace in 'collector', 'identity', 'rabbitmq-system') {
+    Set-Manifest @"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: collector-ca
+  namespace: $namespace
+  labels: { app.kubernetes.io/managed-by: deploy.ps1 }
+data:
+  ca.crt: $internalCa
+"@
+}
+Invoke-Kubectl patch deployment messaging-topology-operator -n rabbitmq-system `
+    --patch-file "$k8s\platform\topology-operator-ca.yaml"
+Invoke-Kubectl rollout status deployment/messaging-topology-operator -n rabbitmq-system --timeout=300s
 
 Write-Step 'Données et messagerie : PostgreSQL (CNPG) et RabbitMQ'
 Invoke-Kubectl apply -f "$k8s\apps\10-postgres.yaml"
@@ -284,29 +343,44 @@ $demoUsers = @(if ($realm.PSObject.Properties['users']) { $realm.users | ForEach
 $demoClients = @($realm.clients | Where-Object { Test-DirectGrant $_ } | ForEach-Object { $_.clientId })
 $realm.PSObject.Properties.Remove('users')
 $realm.clients = @($realm.clients | Where-Object { -not (Test-DirectGrant $_) })
+# R-11 : URL de retour HTTPS uniquement (plus de http://localhost du poste de développement) ; « webOrigins: + »
+# se déduit alors des seules URL HTTPS restantes. Vérification de l'email obligatoire avant la première connexion.
+foreach ($client in $realm.clients) {
+    if ($client.PSObject.Properties['redirectUris']) {
+        $client.redirectUris = @($client.redirectUris | Where-Object { $_ -like 'https://*' })
+    }
+}
+$realm.verifyEmail = $true
 $clusterRealm = $realm | ConvertTo-Json -Depth 32
-if ($clusterRealm -match '"credentials"|"directAccessGrantsEnabled":\s*true') {
-    throw 'Le realm de cluster contient encore des identifiants ou un client à mot de passe direct'
+if ($clusterRealm -match '"credentials"|"directAccessGrantsEnabled":\s*true|http://localhost|"verifyEmail":\s*false') {
+    throw 'Le realm de cluster contient encore un réglage de développement (identifiants, mot de passe direct, localhost)'
 }
 $clusterRealmPath = Join-Path $env:TEMP 'collector-realm.cluster.json'
 [IO.File]::WriteAllText($clusterRealmPath, $clusterRealm, (New-Object Text.UTF8Encoding $false))
 Set-ConfigMapFromFile 'keycloak-realm' 'identity' 'collector-realm.json' $clusterRealmPath
 Remove-Item $clusterRealmPath
 Invoke-Kubectl apply -f "$k8s\apps\20-keycloak.yaml"
+if ($KeycloakReplicas -ne 2) { Invoke-Kubectl scale deployment/keycloak -n identity "--replicas=$KeycloakReplicas" }
 Invoke-Kubectl rollout status deployment/keycloak -n identity --timeout=600s
 
 # Le realm n'est importé qu'à sa création : un realm existant est corrigé par kcadm (R-01 : retrait des comptes
 # de démonstration ; R-03 : protection du realm d'administration). Script idempotent, exécuté dans le pod.
 Write-Step 'Identité : configuration de Keycloak (kcadm)'
-function Invoke-KeycloakConfiguration([string] $users, [string] $clients) {
+function Invoke-KeycloakConfiguration([string] $users, [string] $clients, [string] $realmJson) {
     # kcadm écrit sur stderr (« Logging into… ») : seul le code de sortie fait foi (voir Invoke-Native)
     $ErrorActionPreference = 'Continue'
-    $script = [IO.File]::ReadAllText("$root\deploy\keycloak\configure-cluster.sh") -replace "`r", ''
+    # Le realm dérivé accompagne le script (heredoc) : le fichier monté depuis la ConfigMap n'est rafraîchi
+    # par le kubelet qu'après un délai. Encodage UTF-8 explicite pour le pipe vers kubectl.
+    $OutputEncoding = New-Object Text.UTF8Encoding $false
+    $script = "REALM_FILE=`$(mktemp /tmp/realm.XXXXXX)`ncat > `"`$REALM_FILE`" <<'COLLECTOR_REALM_EOF'`n" +
+        $realmJson + "`nCOLLECTOR_REALM_EOF`n" +
+        ([IO.File]::ReadAllText("$root\deploy\keycloak\configure-cluster.sh") -replace "`r", '')
+    $script = $script -replace "`r", ''
     $script | & $kubectl exec -i -n identity deployment/keycloak -- bash -s -- $users $clients 2>&1 |
         ForEach-Object { Write-Host "$_" }
     if ($LASTEXITCODE -ne 0) { throw "Échec ($LASTEXITCODE) de la configuration de Keycloak" }
 }
-Invoke-KeycloakConfiguration ($demoUsers -join ',') ($demoClients -join ',')
+Invoke-KeycloakConfiguration ($demoUsers -join ',') ($demoClients -join ',') $clusterRealm
 
 Write-Step 'Migrations EF Core'
 Invoke-Kubectl delete job catalog-migrate notifications-migrate -n collector --ignore-not-found
@@ -317,6 +391,7 @@ Write-Step 'Services applicatifs, Ingress et politiques réseau'
 Invoke-Kubectl apply -f "$k8s\apps\30-catalog.yaml"
 Invoke-Kubectl apply -f "$k8s\apps\31-notifications.yaml"
 Invoke-Kubectl apply -f "$k8s\apps\40-ingress.yaml"
+Set-ApiServerEgressPolicy
 Invoke-Kubectl apply -f "$k8s\apps\50-network-policies.yaml"
 # Une image retaguée à l'identique n'entraîne pas de nouveau déploiement : on force le redémarrage
 Invoke-Kubectl rollout restart deployment/catalog-api deployment/notifications-api -n collector

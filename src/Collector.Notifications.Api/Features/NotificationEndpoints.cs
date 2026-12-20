@@ -1,6 +1,7 @@
 using System.Security.Claims;
 using Collector.Notifications.Api.Domain;
 using Collector.Notifications.Api.Infrastructure;
+using Collector.ServiceDefaults.Hosting;
 using Collector.ServiceDefaults.Security;
 using Microsoft.AspNetCore.Http.HttpResults;
 using Microsoft.EntityFrameworkCore;
@@ -33,7 +34,8 @@ public static class NotificationEndpoints
     public static IEndpointRouteBuilder MapNotificationEndpoints(this IEndpointRouteBuilder app)
     {
         // US-05 : suivre / ne plus suivre un article (opérations idempotentes)
-        var subscriptions = app.MapGroup("/api/subscriptions").WithTags("Abonnements").RequireAuthorization(Policies.Buyer);
+        var subscriptions = app.MapGroup("/api/subscriptions").WithTags("Abonnements").RequireAuthorization(Policies.Buyer)
+            .RequireRateLimiting(RateLimitingExtensions.UserWritesPolicy);
         subscriptions.MapPut("/items/{itemId:guid}", Follow)
             .WithSummary("Suivre un article")
             .ProducesProblem(StatusCodes.Status401Unauthorized)

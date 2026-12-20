@@ -231,7 +231,8 @@ développeurs à prendre ces actions en binôme.
 |---|---|---|
 | Contournement de RG-07 par un vendeur déterminé (en images, en plusieurs messages) | Aucune détection automatique n'est exhaustive ; ce qui protège vraiment la commission, c'est l'intérêt du paiement sur le site (protection de l'acheteur, avis) | Taux d'annonces signalées puis confirmées, mesuré par la revue manuelle |
 | CVE Keycloak sans correctif publié | Aucune version corrigée n'existe ; après R-03, Keycloak n'est plus joignable que par les API et l'administration est protégée contre la force brute | Scan nocturne ; mise à jour sous 7 jours après publication du correctif |
-| Console d'administration Keycloak encore joignable depuis un pod d'API compromis (constat après R-03) | Le filtrage par chemin (`/admin`) relève de la couche 7, hors de portée des NetworkPolicies. Le mot de passe aléatoire de 32 caractères et le verrouillage après 10 échecs rendent l'attaque impraticable à court terme | Fermé en horizon 2 par une politique d'autorisation du maillage de services (R-06) ou un nom d'hôte d'administration dédié |
+| Console d'administration Keycloak encore joignable depuis un pod d'API compromis (constat après R-03, toujours ouvert après l'horizon 2) | Le filtrage par chemin (`/admin`) relève de la couche 7, hors de portée des NetworkPolicies. R-06 a été livré sans maillage de services, donc sans politique d'autorisation par chemin. Le mot de passe aléatoire de 32 caractères, le verrouillage après 10 échecs et désormais l'alerte `ComptesVerrouilles` (R-08) rendent l'attaque impraticable et visible | Nom d'hôte d'administration dédié (`KC_HOSTNAME_ADMIN`) servi par un port distinct, ou maillage de services : à trancher avant la mise en production |
+| Un seul Keycloak dans le bac à sable | La VM Minikube (7,6 Go) et l'hôte (15,3 Go, 2 Go libres) ne tiennent pas 2 Keycloak, 3 RabbitMQ et 3 PostgreSQL redémarrant ensemble (incident D14). La bascule a été **prouvée** avec 2 réplicas, puis le bac à sable est revenu à 1 (`-KeycloakReplicas 1`) | Production : 2 réplicas, valeur par défaut de `deploy.ps1` |
 | Sauvegardes sur le même nœud que la base (bac à sable) | Limite propre à Minikube : elles protègent contre l'erreur humaine et la corruption logique, pas contre la perte du nœud | En production : stockage objet managé, autre région, verrouillage d'objets (WORM) |
 | Cluster de démonstration sur un seul nœud | Limite propre à Minikube, sans objet en production | — |
 
@@ -255,14 +256,44 @@ règle n° 1 : les constats critiques et élevés bloquent tout le reste.
 Ces trois incidents ont été vus parce que `deploy.ps1` **vérifie** l'état atteint (sauvegarde réussie) au lieu de
 supposer que l'application des manifests suffit.
 
-## 8.6 Suivi
+## 8.6 Mise en œuvre de l'horizon 2 (20/12/2026)
 
-| Indicateur | Audit (19/12/2026) | Après l'horizon 1 (19/12/2026) | Cible avant mise en production |
+L'horizon 2 a été livré à la suite, dans l'ordre du calendrier sauf R-06, avancé avant R-08 et R-09 : chiffrer les
+flux change les ports, donc les NetworkPolicies de R-05, et il valait mieux les écrire une seule fois.
+
+| Action | Ce qui a été livré | Écart par rapport au plan | Preuve de clôture |
 |---|---|---|---|
-| Écarts relevés par `run-probes.sh` | **7 / 21** | **4 / 22** (A-05 ×2, A-06, A-12 : horizon 2) | 0 |
-| Constats critiques et élevés ouverts | **4** | **0** | 0 |
-| Contournements RG-07 détectés (corpus) | **1 / 12** | **12 / 12**, 0 faux positif sur 13 textes ordinaires | 12 / 12, sans faux positif |
-| Restauration de sauvegarde testée | Jamais | **RPO 11 s, RTO 47 s** | Mensuelle, RPO < 5 min, RTO < 1 h |
+| **R-05** | **Sortie refusée par défaut** dans les 5 namespaces applicatifs (DNS seul autorisé), puis une politique par flux nécessaire. Les flux vers les données sont filtrés par **rôle de pod** : label `app.kubernetes.io/component` (`api`, `migration`) en plus du namespace. L'accès des pods CNPG à l'API Kubernetes est généré par `deploy.ps1` à partir des adresses réelles du cluster. **31 NetworkPolicies** (20 avant), entrée et sortie ([`50-network-policies.yaml`](../deploy/k8s/apps/50-network-policies.yaml)) | La base catalog et la base notifications partagent un cluster CNPG : la segmentation « catalog → base catalog » est assurée par les comptes PostgreSQL, pas par le réseau | Sondes A-05 et A-06 : **bloqué** ; [`smoke-test.sh`](../deploy/audit/smoke-test.sh) (nouveau) : parcours authentifié vendeur → abonnement → baisse de prix → notification **inchangé** ; restauration toujours réussie |
+| **R-06** | Une seule AC interne (cert-manager) pour tous les flux, distribuée dans les namespaces par `deploy.ps1`. PostgreSQL : certificat serveur cert-manager, clients en **`VerifyFull`** (API, migrations, Keycloak). RabbitMQ : **AMQPS 5671** seul joignable. Keycloak : **HTTPS 8443** interne, `RequireHttpsMetadata=true`, Traefik vérifie le certificat (`ServersTransport`). Les API valident la chaîne contre l'AC interne seulement (`InternalCertificateAuthority`, 8 tests) | Pas de maillage de services : le mTLS n'authentifie pas encore le client au niveau réseau (les mots de passe le font). Les ports en clair 5672 et 8080 restent ouverts **dans** les pods (sondes de santé, kcadm local), mais aucune NetworkPolicy n'y mène | Sondes R-06 : 5672 et 8080 **bloqués** depuis une API ; certificats de Keycloak et de PostgreSQL émis par « Collector Sandbox CA » ; une AC inconnue est refusée (tests unitaires) ; parcours de bout en bout sur TLS |
+| **R-07** | Limite **par utilisateur** (`sub`) sur les écritures : 30 par minute en fenêtre glissante, réponse 429 `problem+json` avec `Retry-After` ([`RateLimitingExtensions.cs`](../src/Collector.ServiceDefaults/Hosting/RateLimitingExtensions.cs)). Inscription Keycloak limitée à 5 par minute par IP (Traefik). Configuration de préservation de l'IP client documentée dans les valeurs Traefik | Pas de CAPTCHA : il suppose le thème de connexion du front, hors POC. Préservation de l'IP sans objet sur Minikube (un seul nœud, pas de répartiteur). **Campagne k6 en écriture non réalisée**, avec la mesure du p95 écriture | Test d'intégration : la 4e écriture d'Alice reçoit **429**, celle de Bob **201**, les lectures restent servies |
+| **R-08** | Événements Keycloak (connexions, administration) activés, conservés 30 jours et exportés en métriques ; **Alertmanager** et 8 règles d'alerte : sécurité (connexions en échec en série, comptes verrouillés, refus d'accès, limite de débit, quota) et exploitation (5xx, outbox en échec, messages rejetés). Pools Npgsql nommés ; scrutation de l'outbox exclue du traçage | Récepteur Teams laissé en commentaire : il faut l'URL du webhook de l'entreprise. Le bac à sable affiche les alertes dans Alertmanager | Rejeu de la sonde de force brute : alertes **`ConnexionsEnEchecEnSerie`** et **`ComptesVerrouilles`** actives dans Alertmanager ; 0 trace de scrutation dans Jaeger (77 % des traces à l'audit) |
+| **R-09** | Images de base épinglées par empreinte (API et Keycloak) ; signature **cosign sans clé** et attestation SBOM CycloneDX dans la CI ; **politique d'admission** native (`ValidatingAdmissionPolicy`) qui n'admet dans `collector` et `identity` que les images du projet et l'image de sonde épinglée ; analyse VEX (OpenVEX) des 3 CVE Keycloak, prise en compte par Trivy | Politique native plutôt que Kyverno : aucun composant de plus à exploiter, mais elle contrôle le registre, **pas la signature**. La vérification de signature (Kyverno ou Sigstore policy-controller) est reportée à la production, où les images viennent de GHCR | Images `nginx`, `ghcr.io/attacker/…` et `curl` non épinglé **refusées** à l'admission ; images du projet admises ; Trivy avec VEX : 0 haute, 3 supprimées justifiées |
+| **R-10** | Keycloak à **2 réplicas** avec PDB et mise à jour sans pic de mémoire (`maxSurge 0`) ; RabbitMQ à **3 nœuds**, files *quorum* répliquées sur 3 membres, PDB | Bac à sable ramené à 1 Keycloak faute de mémoire (risque résiduel ci-dessus) | `smoke-test.sh --failover` : suppression d'un Keycloak puis d'un nœud RabbitMQ pendant 90 s de trafic : **0 connexion et 0 écriture en échec sur 18**, **18 notifications sur 18** reçues |
+| **R-11** | Realm de cluster : URL de retour **https exactes**, `webOrigins` explicites, vérification d'email obligatoire ; mise à jour du realm à chaque déploiement (et non plus seulement à la création) | — | Sonde A-12 : **refusée** |
+
+**Incidents de mise en œuvre** (détail en [07 § 7.5](07-deploiement-montee-en-charge.md), D13 à D17) :
+- le passage de RabbitMQ de 1 à 3 nœuds restait bloqué : les files *quorum* existantes n'avaient qu'un membre ;
+- le redémarrage simultané de 2 Keycloak, 3 RabbitMQ et 3 PostgreSQL a saturé l'hôte (sondes en échec, bascule
+  PostgreSQL) ;
+- `minikube image load` ne remplace pas une image de même tag : le cluster exécutait l'ancien code, d'où des 401
+  incompréhensibles ;
+- l'opérateur de topologie RabbitMQ passe en HTTPS une fois TLS activé et ne connaissait pas l'AC interne ;
+- les deux premières alertes ne se déclenchaient jamais : `increase()` ignore la première valeur d'un compteur nouveau.
+
+Chacun a été vu en **vérifiant** l'état atteint (parcours de bout en bout, alerte réellement reçue) et non en
+constatant que les manifests s'appliquaient.
+
+## 8.7 Suivi
+
+| Indicateur | Audit (19/12/2026) | Après l'horizon 1 (19/12/2026) | Après l'horizon 2 (20/12/2026) | Cible avant mise en production |
+|---|---|---|---|---|
+| Écarts relevés par `run-probes.sh` | **7 / 21** | **4 / 22** (A-05 ×2, A-06, A-12 : horizon 2) | **0 / 26** | 0 |
+| Constats critiques et élevés ouverts | **4** | **0** | **0** | 0 |
+| Contournements RG-07 détectés (corpus) | **1 / 12** | **12 / 12**, 0 faux positif sur 13 textes ordinaires | **12 / 12**, 0 faux positif | 12 / 12, sans faux positif |
+| Restauration de sauvegarde testée | Jamais | **RPO 11 s, RTO 47 s** | **RPO 0 s, RTO 90 s** (TLS de bout en bout) | Mensuelle, RPO < 5 min, RTO < 1 h |
+| Flux internes chiffrés et vérifiés | 0 / 4 | 1 / 4 (stockage de sauvegarde) | **4 / 4** (PostgreSQL, AMQP, Keycloak, sauvegarde) | Tous |
+| Alerte sur une attaque rejouée | Aucune | Aucune | **2 alertes** (force brute) | Reçue par l'équipe sous 5 min |
+| Erreurs pendant la perte d'un pod Keycloak ou RabbitMQ | Non mesuré (1 seul pod de chaque : coupure certaine) | Idem | **0 / 36** | 0 |
 
 Le plan est relu à chaque fin de sprint. Les constats nouveaux remontés par la CI ou les sondes y sont ajoutés avec
 la même cotation. Ces indicateurs complètent l'indicateur 3 (sécurité) de [01](01-indicateurs-qualite.md).
@@ -280,7 +311,9 @@ les angles morts de ses concepteurs.
 Cluster déployé au préalable par `./deploy/k8s/deploy.ps1` (voir [07](07-deploiement-montee-en-charge.md)), puis :
 
 ```bash
-deploy/audit/run-probes.sh              # 22 contrôles, résumé « Écarts par rapport à la cible »
+deploy/audit/run-probes.sh              # 26 contrôles, résumé « Écarts par rapport à la cible »
+deploy/audit/smoke-test.sh              # parcours authentifié de bout en bout (comptes temporaires)
+deploy/audit/smoke-test.sh --failover   # idem sous trafic, en supprimant un Keycloak puis un nœud RabbitMQ
 deploy/k8s/backup/restore-test.sh       # restauration chronométrée : RPO et RTO mesurés
 dotnet test tests/Collector.Catalog.UnitTests   # corpus d'abus RG-07 et garde-fous contre les faux positifs
 ```

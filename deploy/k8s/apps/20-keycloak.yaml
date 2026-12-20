@@ -1,17 +1,49 @@
 # Keycloak 26 (fournisseur d'identité OIDC), base dans le cluster PostgreSQL (base "keycloak").
 # - URL publique (émetteur des jetons) : https://auth.collector.local, via Traefik (TLS terminé à l'Ingress).
 # - Canal interne (« backchannel ») dynamique : les services récupèrent les métadonnées OIDC et les clés publiques
-#   (JWKS) par l'adresse interne http://keycloak.identity.svc:8080, sans sortir du cluster.
+#   (JWKS) par l'adresse interne https://keycloak.identity.svc:8443, sans sortir du cluster.
+# - TLS de bout en bout (R-06) : Traefik et les services joignent Keycloak en HTTPS (certificat de l'AC interne,
+#   vérifié). Le port HTTP 8080 ne sert plus qu'à kcadm, dans le pod : aucun Service ni NetworkPolicy n'y mène.
 # - Realm importé au premier démarrage depuis la ConfigMap keycloak-realm (deploy/keycloak/collector-realm.json).
 apiVersion: v1
 kind: Service
 metadata:
   name: keycloak
   namespace: identity
+  annotations:
+    # Traefik joint Keycloak en HTTPS et vérifie son certificat (ServersTransport ci-dessous)
+    traefik.ingress.kubernetes.io/service.serversscheme: https
+    traefik.ingress.kubernetes.io/service.serverstransport: identity-keycloak@kubernetescrd
 spec:
   selector: { app.kubernetes.io/name: keycloak }
   ports:
-    - { name: http, port: 8080, targetPort: 8080 }
+    - { name: https, port: 8443, targetPort: 8443 }
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: keycloak-internal-tls
+  namespace: identity
+spec:
+  secretName: keycloak-internal-tls
+  issuerRef: { name: collector-ca, kind: ClusterIssuer }
+  commonName: keycloak.identity.svc
+  dnsNames: [keycloak, keycloak.identity, keycloak.identity.svc, keycloak.identity.svc.cluster.local]
+  usages: [server auth]
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+---
+# Traefik vérifie le certificat interne de Keycloak (AC interne, nom du Service)
+apiVersion: traefik.io/v1alpha1
+kind: ServersTransport
+metadata:
+  name: keycloak
+  namespace: identity
+spec:
+  serverName: keycloak.identity.svc
+  rootCAs:
+    - secret: collector-ca
 ---
 apiVersion: apps/v1
 kind: Deployment
@@ -20,12 +52,24 @@ metadata:
   namespace: identity
   labels: { app.kubernetes.io/name: keycloak }
 spec:
-  replicas: 1
+  # 2 pods (R-10) : une panne ou une mise à jour d'un pod n'interrompt plus les connexions. Sessions partagées
+  # par le cache distribué Infinispan (politique allow-keycloak-cluster), sans affinité de session à l'Ingress.
+  replicas: 2
+  # Mise à jour pod par pod, sans pod supplémentaire : dans le bac à sable, un 3e Keycloak (~600 Mo) saturait le
+  # nœud (incident D14). L'autre pod continue de servir pendant le remplacement.
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxSurge: 0, maxUnavailable: 1 }
   selector:
     matchLabels: { app.kubernetes.io/name: keycloak }
   template:
     metadata:
       labels: { app.kubernetes.io/name: keycloak }
+      annotations:
+        # Métriques (dont keycloak_user_events_total : échecs de connexion, verrouillages) sur le port de gestion
+        prometheus.io/scrape: "true"
+        prometheus.io/port: "9000"
+        prometheus.io/path: /metrics
     spec:
       automountServiceAccountToken: false
       securityContext:
@@ -35,11 +79,12 @@ spec:
       containers:
         - name: keycloak
           # Image pré-compilée (deploy/keycloak/Dockerfile) : KC_DB, santé et métriques y sont figés
-          image: collector/keycloak:26.8.3-1
+          image: collector/keycloak:26.8.3-2
           imagePullPolicy: IfNotPresent
           args: ["start", "--optimized", "--import-realm"]
           env:
-            - { name: KC_DB_URL, value: "jdbc:postgresql://pg-rw.data.svc:5432/keycloak?sslmode=require" }
+            # verify-full : certificat de PostgreSQL vérifié par l'AC interne, nom d'hôte compris (R-06)
+            - { name: KC_DB_URL, value: "jdbc:postgresql://pg-rw.data.svc:5432/keycloak?sslmode=verify-full&sslrootcert=/etc/collector/ca/ca.crt" }
             - name: KC_DB_USERNAME
               valueFrom: { secretKeyRef: { name: keycloak-db, key: username } }
             - name: KC_DB_PASSWORD
@@ -51,11 +96,15 @@ spec:
             - { name: KC_HOSTNAME, value: "https://auth.collector.local" }
             - { name: KC_HOSTNAME_BACKCHANNEL_DYNAMIC, value: "true" }
             - { name: KC_HTTP_ENABLED, value: "true" }
+            - { name: KC_HTTPS_CERTIFICATE_FILE, value: /etc/keycloak/tls/tls.crt }
+            - { name: KC_HTTPS_CERTIFICATE_KEY_FILE, value: /etc/keycloak/tls/tls.key }
+            # Sondes et métriques (port de gestion 9000) restent en HTTP : kubelet et Prometheus, jamais exposées
+            - { name: KC_HTTP_MANAGEMENT_SCHEME, value: http }
             - { name: KC_PROXY_HEADERS, value: xforwarded }
             - { name: KC_LOG_CONSOLE_OUTPUT, value: json }
             - { name: JAVA_OPTS_KC_HEAP, value: "-XX:MaxRAMPercentage=65" }
           ports:
-            - { name: http, containerPort: 8080 }
+            - { name: https, containerPort: 8443 }
             - { name: management, containerPort: 9000 }
           startupProbe:
             httpGet: { path: /health/started, port: 9000 }
@@ -80,6 +129,8 @@ spec:
             - { name: data, mountPath: /opt/keycloak/data }
             - { name: tmp, mountPath: /tmp }
             - { name: realm, mountPath: /opt/keycloak/data/import, readOnly: true }
+            - { name: tls, mountPath: /etc/keycloak/tls, readOnly: true }
+            - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
       volumes:
         - name: data
           emptyDir: { sizeLimit: 128Mi }
@@ -87,3 +138,18 @@ spec:
           emptyDir: { sizeLimit: 128Mi }
         - name: realm
           configMap: { name: keycloak-realm }
+        - name: tls
+          secret: { secretName: keycloak-internal-tls }
+        - name: collector-ca
+          secret: { secretName: collector-ca }
+---
+# Une maintenance du nœud (drain) laisse toujours un pod Keycloak en service
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: keycloak
+  namespace: identity
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: keycloak }

@@ -3,7 +3,7 @@
 #   docker build -f src/Collector.Catalog.Api/Dockerfile -t collector/catalog-api:<version> .
 
 # --- Build : SDK fixé à la version de global.json (build reproductible) ---
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404 AS build
+FROM mcr.microsoft.com/dotnet/sdk:10.0.404@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS build
 WORKDIR /src
 COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 # Restauration dans une couche séparée : réutilisée tant que les dépendances ne changent pas
@@ -16,7 +16,9 @@ RUN dotnet publish src/Collector.Catalog.Api/Collector.Catalog.Api.csproj \
       -c Release --no-restore -o /app -p:UseAppHost=false
 
 # --- Exécution : image « chiseled » (Ubuntu minimale : ni shell, ni gestionnaire de paquets), utilisateur non root ---
-FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled AS runtime
+# Images de base épinglées par empreinte (R-09) : un tag mobile ne peut plus changer le contenu sous nos pieds ;
+# Dependabot propose chaque nouvelle empreinte dans une pull request qui repasse toute la CI.
+FROM mcr.microsoft.com/dotnet/aspnet:10.0-noble-chiseled@sha256:b0d2fb5222beaf8dd6501192a8cafbef42a04fcfcc72602ecd4c4e756aacc2fb AS runtime
 LABEL org.opencontainers.image.title="collector-catalog-api" \
       org.opencontainers.image.description="Collector.shop - service Catalog" \
       org.opencontainers.image.source="https://github.com/AlexisMettendorff/Bloc3_Projet_Collector"

@@ -6,6 +6,7 @@ using Collector.ServiceDefaults.Messaging;
 using Collector.ServiceDefaults.Observability;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Options;
+using OpenTelemetry;
 using RabbitMQ.Client;
 
 namespace Collector.Catalog.Api.Infrastructure.Outbox;
@@ -100,15 +101,21 @@ internal sealed partial class OutboxPublisher(
         var db = scope.ServiceProvider.GetRequiredService<CatalogDbContext>();
 
         await using var transaction = await db.Database.BeginTransactionAsync(ct);
-        var batch = await db.OutboxMessages
-            .FromSql($"""
-                SELECT * FROM outbox_messages
-                WHERE published_at IS NULL
-                ORDER BY occurred_at
-                LIMIT {_options.BatchSize}
-                FOR UPDATE SKIP LOCKED
-                """)
-            .ToListAsync(ct);
+        List<OutboxMessage> batch;
+        // Scrutation (une requête par seconde et par réplica) hors des traces, qu'elle noyait (A-09 : 77 % des
+        // traces Catalog). Les publications restent tracées, rattachées à la requête d'origine.
+        using (SuppressInstrumentationScope.Begin())
+        {
+            batch = await db.OutboxMessages
+                .FromSql($"""
+                    SELECT * FROM outbox_messages
+                    WHERE published_at IS NULL
+                    ORDER BY occurred_at
+                    LIMIT {_options.BatchSize}
+                    FOR UPDATE SKIP LOCKED
+                    """)
+                .ToListAsync(ct);
+        }
 
         if (batch.Count == 0)
         {

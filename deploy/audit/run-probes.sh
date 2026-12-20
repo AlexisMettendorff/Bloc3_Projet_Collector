@@ -35,7 +35,7 @@ trap '"$KUBECTL" delete -f "$MANIFEST" --wait=false >/dev/null 2>&1; [[ -n "${PF
 echo "== Isolation réseau : pod quelconque (namespace default)"
 result A-00 "default -> PostgreSQL 5432"            "$(tcp default pg-rw.data 5432)" "bloqué"
 result A-00 "default -> RabbitMQ 5672"              "$(tcp default rabbitmq.messaging 5672)" "bloqué"
-result A-00 "default -> Keycloak 8080"              "$(tcp default keycloak.identity 8080)" "bloqué"
+result A-00 "default -> Keycloak 8443"              "$(tcp default keycloak.identity 8443)" "bloqué"
 
 echo "== Isolation réseau : pod compromis dans collector (sans les labels des API)"
 result A-05 "collector (pod inconnu) -> PostgreSQL 5432" "$(tcp collector pg-rw.data 5432)" "bloqué"
@@ -47,20 +47,34 @@ result A-04 "collector -> stockage des sauvegardes 7070"  "$(tcp collector backu
 result A-06 "collector -> Internet (https://example.com)" \
   "$(has 200 "$(in_pod collector 'curl -s -o /dev/null -m 8 -w %{http_code} https://example.com')" && echo ouvert || echo bloqué)" "bloqué"
 result A-03 "collector -> console d'admin Keycloak" \
-  "$(in_pod collector 'curl -s -o /dev/null -m 8 -w %{http_code} http://keycloak.identity:8080/admin/master/console/')" "000"
+  "$(in_pod collector 'curl -sk -o /dev/null -m 8 -w %{http_code} https://keycloak.identity:8443/admin/master/console/')" "000"
 
 echo "== Keycloak : realm master, depuis une API compromise (label des API, Keycloak autorisé)"
 # Le premier essai doit atteindre Keycloak (contrôle positif) : un refus faute de connexion ne prouverait rien
 PW=$("$KUBECTL" get secret keycloak-admin -n identity -o jsonpath='{.data.password}' | base64 -d)
-master=$(in_api "U=http://keycloak.identity:8080/realms/master/protocol/openid-connect/token
-  first=\$(curl -s -o /dev/null -m 5 -w %{http_code} -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai0 \$U)
+master=$(in_api "U=https://keycloak.identity:8443/realms/master/protocol/openid-connect/token
+  first=\$(curl -sk -o /dev/null -m 5 -w %{http_code} -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai0 \$U)
   [ \"\$first\" = 000 ] && { echo injoignable; exit 0; }
-  for i in 1 2 3 4 5 6 7 8 9; do curl -s -o /dev/null -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai\$i \$U; done
-  curl -s -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin --data-urlencode password='$PW' \$U | grep -q access_token && echo accepté || echo refusé")
+  for i in 1 2 3 4 5 6 7 8 9; do curl -sk -o /dev/null -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai\$i \$U; done
+  curl -sk -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin --data-urlencode password='$PW' \$U | grep -q access_token && echo accepté || echo refusé")
 result A-03 "admin master après 10 échecs, bon mot de passe" "$master" "refusé"
-console=$(in_api 'curl -s -o /dev/null -m 8 -w %{http_code} http://keycloak.identity:8080/admin/master/console/')
+console=$(in_api 'curl -sk -o /dev/null -m 8 -w %{http_code} https://keycloak.identity:8443/admin/master/console/')
 echo "  (info, risque résiduel de R-03) console d'admin vue depuis une API : $console"
 echo "  (le compte admin reste verrouillé quelques minutes : attendre avant de relancer deploy.ps1)"
+
+echo "== Chiffrement des flux internes (R-06), depuis une API compromise"
+# Les ports en clair sont visés directement sur l'IP des pods : le Service ne les publie plus
+kc_ip=$("$KUBECTL" get pods -n identity -l app.kubernetes.io/name=keycloak -o jsonpath='{.items[0].status.podIP}')
+result A-07 "API -> Keycloak en clair (HTTP 8080)" \
+  "$(in_api "nc -z -w 3 $kc_ip 8080 && echo ouvert || echo bloqué")" "bloqué"
+result A-07 "API -> RabbitMQ en clair (AMQP 5672)" \
+  "$(in_api 'nc -z -w 3 rabbitmq.messaging 5672 && echo ouvert || echo bloqué')" "bloqué"
+issuer() { in_api "curl -skv -o /dev/null -m 8 $1 2>&1 | grep -i 'issuer:' | head -1"; }
+result A-07 "certificat de Keycloak (8443) émis par l'AC interne" \
+  "$(has 'Collector Sandbox CA' "$(issuer https://keycloak.identity.svc:8443/)" && echo oui || echo non)" "oui"
+# Certificat réellement servi par PostgreSQL (lu dans le pod : le protocole PostgreSQL négocie TLS à sa façon)
+pg_issuer=$("$KUBECTL" exec -n data pg-1 -c postgres -- openssl x509 -noout -issuer -in /controller/certificates/server.crt 2>/dev/null)
+result A-07 "certificat de PostgreSQL émis par l'AC interne" "$(has 'Collector Sandbox CA' "$pg_issuer" && echo oui || echo non)" "oui"
 
 echo "== Exposition externe (via Traefik)"
 "$KUBECTL" port-forward -n ingress svc/traefik 8443:443 >/dev/null 2>&1 & PF=$!

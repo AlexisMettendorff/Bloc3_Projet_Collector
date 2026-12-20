@@ -206,15 +206,18 @@ jobs:
       contents: read
       security-events: write
       packages: write
+      id-token: write # signature cosign sans clé : jeton OIDC du workflow (R-09)
     strategy:
       fail-fast: false
       matrix:
         image:
           - { name: catalog-api, dockerfile: src/Collector.Catalog.Api/Dockerfile, context: . }
           - { name: notifications-api, dockerfile: src/Collector.Notifications.Api/Dockerfile, context: . }
-          - { name: keycloak, dockerfile: deploy/keycloak/Dockerfile, context: deploy/keycloak }
+          # VEX (R-09) : CVE sans correctif analysées et déclarées non exploitables, justification versionnée
+          - { name: keycloak, dockerfile: deploy/keycloak/Dockerfile, context: deploy/keycloak, vex: deploy/keycloak/keycloak.openvex.json }
     env:
       LOCAL_TAG: collector/${{ matrix.image.name }}:${{ github.sha }}
+      VEX: ${{ matrix.image.vex }}
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -224,7 +227,7 @@ jobs:
       - name: Rapport de vulnérabilités (toutes sévérités)
         run: >
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
-          image --quiet --scanners vuln --format sarif --output /out/trivy-image.sarif "$LOCAL_TAG"
+          image --quiet --scanners vuln ${VEX:+--vex "/out/$VEX" --show-suppressed} --format sarif --output /out/trivy-image.sarif "$LOCAL_TAG"
 
       - name: Publication dans l'onglet Security
         uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
@@ -236,8 +239,8 @@ jobs:
       # distribution restent visibles dans l'onglet Security et sont re-scannées chaque nuit (nightly.yml).
       - name: Porte de sécurité (critique ou haute avec correctif disponible)
         run: >
-          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock "$TRIVY_IMAGE"
-          image --quiet --scanners vuln --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$LOCAL_TAG"
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
+          image --quiet --scanners vuln ${VEX:+--vex "/out/$VEX" --show-suppressed} --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1 "$LOCAL_TAG"
 
       - name: SBOM CycloneDX
         run: >
@@ -258,7 +261,22 @@ jobs:
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "$LOCAL_TAG" "$remote"
           docker push "$remote"
-          echo "Image publiée : \`$remote\`" >> "$GITHUB_STEP_SUMMARY"
+          # On signe l'empreinte (immuable), jamais le tag
+          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$remote")
+          echo "IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
+          echo "Image publiée : \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
+
+      # R-09 : signature sans clé (Sigstore) liée à l'identité du workflow GitHub et inscrite dans le journal de
+      # transparence Rekor. Le cluster de production n'admettra que les images signées par ce workflow.
+      - uses: sigstore/cosign-installer@881c63bd87e38389154debd8331404ce7ca8a3ab # v4.1.4
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+
+      - name: Signature et attestation SBOM (cosign, sans clé)
+        if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+        run: |
+          cosign sign --yes "$IMAGE_DIGEST"
+          cosign attest --yes --type cyclonedx --predicate "sbom-${{ matrix.image.name }}.cdx.json" "$IMAGE_DIGEST"
+          echo "Signature vérifiable par : cosign verify $IMAGE_DIGEST --certificate-identity-regexp '^https://github.com/${GITHUB_REPOSITORY}/' --certificate-oidc-issuer https://token.actions.githubusercontent.com" >> "$GITHUB_STEP_SUMMARY"
 
   # ---------------------------------------------------------------------------------------------------------------
   # Étape 13 : DAST OWASP ZAP (scan d'API authentifié) sur un environnement éphémère avec les images de production

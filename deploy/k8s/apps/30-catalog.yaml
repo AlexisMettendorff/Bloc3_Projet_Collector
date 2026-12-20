@@ -16,8 +16,10 @@ data:
   ASPNETCORE_ENVIRONMENT: Production
   Auth__Authority: https://auth.collector.local/realms/collector
   # Métadonnées OIDC et clés publiques lues en interne (canal « backchannel » de Keycloak)
-  Auth__MetadataAddress: http://keycloak.identity.svc:8080/realms/collector/.well-known/openid-configuration
-  Auth__RequireHttpsMetadata: "false"
+  Auth__MetadataAddress: https://keycloak.identity.svc:8443/realms/collector/.well-known/openid-configuration
+  Auth__RequireHttpsMetadata: "true"
+  # AC interne : vérifie Keycloak (HTTPS) et RabbitMQ (AMQPS) ; PostgreSQL via Root Certificate (R-06)
+  Tls__CaCertificatePath: /etc/collector/ca/ca.crt
   Outbox__PollingInterval: "00:00:01"
   Logging__Console__FormatterName: json
   Logging__Console__FormatterOptions__IncludeScopes: "true"
@@ -53,7 +55,7 @@ spec:
     matchLabels: { app.kubernetes.io/name: catalog-api }
   template:
     metadata:
-      labels: { app.kubernetes.io/name: catalog-api, app.kubernetes.io/part-of: collector }
+      labels: { app.kubernetes.io/name: catalog-api, app.kubernetes.io/part-of: collector, app.kubernetes.io/component: api }
     spec:
       serviceAccountName: catalog-api
       automountServiceAccountToken: false
@@ -66,7 +68,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: collector/catalog-api:0.2.3
+          image: collector/catalog-api:0.2.5
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 8080 }
@@ -81,12 +83,13 @@ spec:
               valueFrom: { secretKeyRef: { name: catalog-amqp, key: username } }
             - name: AMQP_PASSWORD
               valueFrom: { secretKeyRef: { name: catalog-amqp, key: password } }
-            # Connexion chiffrée à PostgreSQL (TLS activé par CloudNativePG). GSS Encryption Mode=Disable : pas de
+            # Connexion chiffrée et authentifiée à PostgreSQL : VerifyFull contrôle l'AC et le nom d'hôte (R-06).
+            # GSS Encryption Mode=Disable : pas de
             # Kerberos ici ; évite une tentative de négociation GSS à chaque connexion (bibliothèque absente de l'image).
             - name: ConnectionStrings__Catalog
-              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=Require;GSS Encryption Mode=Disable;Maximum Pool Size=20"
+              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt;GSS Encryption Mode=Disable;Maximum Pool Size=20"
             - name: ConnectionStrings__RabbitMq
-              value: "amqp://$(AMQP_USER):$(AMQP_PASSWORD)@rabbitmq.messaging.svc:5672/collector"
+              value: "amqps://$(AMQP_USER):$(AMQP_PASSWORD)@rabbitmq.messaging.svc:5671/collector"
             - name: K8S_POD_NAME
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
           startupProbe:
@@ -110,9 +113,13 @@ spec:
             limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi }
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
+            - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
+        # AC interne (certificat public seulement), recopiée par deploy.ps1 : vérification des flux internes (R-06)
+        - name: collector-ca
+          secret: { secretName: collector-ca }
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

@@ -10,7 +10,11 @@ ports:
           permanent: true
 
 # Minikube : accès par kubectl port-forward (pas de LoadBalancer sans « minikube tunnel »).
-# En production (AKS) : service LoadBalancer derrière Azure Front Door / WAF.
+# En production (AKS) : service LoadBalancer derrière Azure Front Door / WAF. Les limites de débit par IP (40-ingress)
+# exigent alors que l'IP du client soit préservée (R-07), sans quoi tous les clients partagent l'IP du répartiteur :
+#   service.spec.externalTrafficPolicy: Local          (pas de traduction d'adresse par kube-proxy)
+#   ports.websecure.forwardedHeaders.trustedIPs: [plages d'adresses de Front Door, étiquette AzureFrontDoor.Backend]
+# Traefik ne lit X-Forwarded-For que s'il vient de ces adresses : un client ne peut pas usurper une autre IP.
 service:
   spec:
     type: ClusterIP

@@ -14,7 +14,13 @@ var builder = WebApplication.CreateBuilder(args);
 
 // --- Persistance : PostgreSQL via EF Core, nommage snake_case ---
 builder.Services.AddDbContext<CatalogDbContext>(o => o
-    .UseNpgsql(builder.Configuration.GetConnectionString("Catalog"))
+    .UseNpgsql(builder.Configuration.GetConnectionString("Catalog"), npgsql => npgsql.ConfigureDataSource(ds =>
+    {
+        // Pool nommé (R-08) : les métriques Npgsql n'exposent plus l'hôte, la base et l'utilisateur ;
+        // le nom d'application identifie aussi le service dans pg_stat_activity
+        ds.Name = "catalog-api";
+        ds.ConnectionStringBuilder.ApplicationName ??= "catalog-api";
+    }))
     .UseSnakeCaseNamingConvention());
 
 // --- Observabilité : traces et métriques OpenTelemetry (export OTLP si configuré) ---
@@ -39,6 +45,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 // RabbitMQ n'en fait pas partie : grâce à l'outbox, le service reste utilisable si le broker est indisponible.
 builder.Services.AddHealthChecks().AddDbContextCheck<CatalogDbContext>(tags: [HostingExtensions.ReadyTag]);
 builder.Services.AddCollectorForwardedHeaders();
+builder.Services.AddCollectorRateLimiting(builder.Configuration);
 
 var app = builder.Build();
 
@@ -49,6 +56,7 @@ app.UseStatusCodePages();
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseCollectorRateLimiting();
 
 if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("OpenApi:Enabled"))
 {

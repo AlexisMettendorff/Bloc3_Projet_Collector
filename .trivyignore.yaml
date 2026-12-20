@@ -4,9 +4,10 @@
 misconfigurations:
   - id: KSV-0125
     statement: >-
-      Registres de confiance : contrôle à faire à l'admission dans le cluster (Kyverno + vérification de
-      signature cosign), pas dans les manifests. Cible de production, voir docs/08. Les images sont épinglées
-      par version dans tous les manifests.
+      Registres de confiance : contrôlés à l'admission dans le cluster, pas dans les manifests. En place
+      (R-09) : ValidatingAdmissionPolicy collector-trusted-registries (deploy/k8s/apps/05-admission-policy.yaml)
+      dans les namespaces collector et identity. Cible de production : vérification de la signature cosign
+      posée par la CI (Kyverno), voir docs/08.
   - id: DS-0026
     statement: >-
       HEALTHCHECK Docker : ignoré par Kubernetes, qui utilise les sondes startup/readiness/liveness des

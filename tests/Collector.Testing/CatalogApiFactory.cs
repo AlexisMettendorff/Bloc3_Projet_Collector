@@ -40,6 +40,9 @@ public sealed class CatalogApiFactory(string? rabbitMqUri = null) : WebApplicati
         builder.UseSetting("Outbox:Enabled", (rabbitMqUri is not null).ToString());
         builder.UseSetting("Outbox:PollingInterval", "00:00:00.100");
         builder.UseSetting("Outbox:MaxRetryDelay", "00:00:01");
+        // Les tests partagent un hôte et écrivent beaucoup avec les mêmes comptes : limite par utilisateur relevée
+        // (RateLimitingTests la réduit pour la vérifier)
+        builder.UseSetting("RateLimiting:UserWrites:PermitLimit", "100000");
         TestAuthentication.Configure(builder);
     }
 

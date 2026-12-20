@@ -13,7 +13,13 @@ var builder = WebApplication.CreateBuilder(args);
 
 // --- Persistance : base propre au service (abonnements, notifications, messages traités) ---
 builder.Services.AddDbContext<NotificationsDbContext>(o => o
-    .UseNpgsql(builder.Configuration.GetConnectionString("Notifications"))
+    .UseNpgsql(builder.Configuration.GetConnectionString("Notifications"), npgsql => npgsql.ConfigureDataSource(ds =>
+    {
+        // Pool nommé (R-08) : les métriques Npgsql n'exposent plus l'hôte, la base et l'utilisateur ;
+        // le nom d'application identifie aussi le service dans pg_stat_activity
+        ds.Name = "notifications-api";
+        ds.ConnectionStringBuilder.ApplicationName ??= "notifications-api";
+    }))
     .UseSnakeCaseNamingConvention());
 
 // --- Observabilité : traces et métriques OpenTelemetry (export OTLP si configuré) ---
@@ -37,6 +43,7 @@ builder.Services.AddSingleton(TimeProvider.System);
 
 builder.Services.AddHealthChecks().AddDbContextCheck<NotificationsDbContext>(tags: [HostingExtensions.ReadyTag]);
 builder.Services.AddCollectorForwardedHeaders();
+builder.Services.AddCollectorRateLimiting(builder.Configuration);
 
 var app = builder.Build();
 
@@ -47,6 +54,7 @@ app.UseStatusCodePages();
 
 app.UseAuthentication();
 app.UseAuthorization();
+app.UseCollectorRateLimiting();
 
 if (app.Environment.IsDevelopment() || app.Configuration.GetValue<bool>("OpenApi:Enabled"))
 {

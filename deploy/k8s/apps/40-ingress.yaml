@@ -17,7 +17,9 @@ spec:
       # Masque la technologie serveur
       Server: ""
 ---
-# Limitation de débit par IP source (anti-abus) ; les tests de charge passent par le réseau interne
+# Limitation de débit par IP source (anti-abus) ; les tests de charge passent par le réseau interne.
+# Premier rempart seulement : chaque API limite en plus les écritures par compte (R-07). L'IP source n'a de sens que
+# si elle est préservée jusqu'à Traefik (voir platform/traefik-values.yaml).
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
 metadata:
@@ -82,6 +84,42 @@ spec:
     period: 1s
     burst: 40
 ---
+# Inscription (R-07, R-11) : beaucoup plus stricte que la connexion, pour freiner la création de comptes jetables
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit-registration
+  namespace: identity
+spec:
+  rateLimit:
+    average: 5
+    period: 1m
+    burst: 5
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak-registration
+  namespace: identity
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: identity-security-headers@kubernetescrd,identity-rate-limit-registration@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [auth.collector.local]
+      secretName: auth-collector-local-tls
+  rules:
+    - host: auth.collector.local
+      http:
+        paths:
+          # Chemins plus longs que /realms/collector : Traefik leur donne la priorité
+          - path: /realms/collector/protocol/openid-connect/registrations
+            pathType: Prefix
+            backend: { service: { name: keycloak, port: { number: 8443 } } }
+          - path: /realms/collector/login-actions/registration
+            pathType: Prefix
+            backend: { service: { name: keycloak, port: { number: 8443 } } }
+---
 # La console d'administration Keycloak (/admin) n'est pas exposée : seuls le realm "collector" et les ressources
 # statiques nécessaires aux pages de connexion le sont
 apiVersion: networking.k8s.io/v1
@@ -103,7 +141,7 @@ spec:
         paths:
           - path: /realms/collector
             pathType: Prefix
-            backend: { service: { name: keycloak, port: { number: 8080 } } }
+            backend: { service: { name: keycloak, port: { number: 8443 } } }
           - path: /resources
             pathType: Prefix
-            backend: { service: { name: keycloak, port: { number: 8080 } } }
+            backend: { service: { name: keycloak, port: { number: 8443 } } }

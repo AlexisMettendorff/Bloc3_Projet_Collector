@@ -1,0 +1,44 @@
+{
+  "@context": "https://openvex.dev/ns/v0.2.0",
+  "@id": "https://github.com/AlexisMettendorff/Bloc3_Projet_Collector/deploy/keycloak/keycloak.openvex.json",
+  "author": "Collector.shop - equipe de developpement (security champion)",
+  "role": "Editeur de l'image collector/keycloak",
+  "timestamp": "2026-12-20T12:00:00Z",
+  "version": 1,
+  "tooling": "Analyse manuelle, revue a chaque audit (docs/08, R-09)",
+  "statements": [
+    {
+      "vulnerability": { "name": "CVE-2026-154739" },
+      "products": [
+        { "@id": "pkg:oci/keycloak?repository_url=index.docker.io/collector/keycloak",
+          "subcomponents": [ { "@id": "pkg:rpm/redhat/sqlite-libs" } ] },
+        { "@id": "pkg:rpm/redhat/sqlite-libs" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "libsqlite est une dependance du systeme de base UBI (base RPM), jamais chargee par Keycloak : le processus Java n'utilise que PostgreSQL (pilote JDBC), et le conteneur n'execute aucun autre programme (pas de shell interactif, systeme de fichiers en lecture seule). Les requetes FTS5 vulnerables ne sont donc jamais atteintes."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-154740" },
+      "products": [
+        { "@id": "pkg:oci/keycloak?repository_url=index.docker.io/collector/keycloak",
+          "subcomponents": [ { "@id": "pkg:rpm/redhat/sqlite-libs" } ] },
+        { "@id": "pkg:rpm/redhat/sqlite-libs" }
+      ],
+      "status": "not_affected",
+      "justification": "vulnerable_code_not_in_execute_path",
+      "impact_statement": "Meme analyse que CVE-2026-154739 : libsqlite n'est pas chargee par Keycloak."
+    },
+    {
+      "vulnerability": { "name": "CVE-2026-91403" },
+      "products": [
+        { "@id": "pkg:oci/keycloak?repository_url=index.docker.io/collector/keycloak",
+          "subcomponents": [ { "@id": "pkg:rpm/redhat/java-21-openjdk-headless" } ] },
+        { "@id": "pkg:rpm/redhat/java-21-openjdk-headless" }
+      ],
+      "status": "not_affected",
+      "justification": "inline_mitigations_already_exist",
+      "impact_statement": "Le risque est qu'OpenJDK fasse encore confiance a des certificats intermediaires eMudhra lors d'une connexion TLS sortante. Keycloak n'en ouvre aucune vers Internet : sa seule sortie autorisee est PostgreSQL (NetworkPolicy, R-05), dont le certificat est verifie avec l'AC interne et non le magasin du JDK (verify-full, R-06). Aucun fournisseur d'identite externe n'est configure."
+    }
+  ]
+}

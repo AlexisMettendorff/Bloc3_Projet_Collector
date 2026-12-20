@@ -1,3 +1,4 @@
+using Collector.ServiceDefaults.Security;
 using Microsoft.Extensions.Configuration;
 using Microsoft.Extensions.DependencyInjection;
 using Microsoft.Extensions.Hosting;
@@ -11,7 +12,7 @@ namespace Collector.ServiceDefaults.Messaging;
 /// après une coupure réseau ou un redémarrage du broker (récupération automatique, consommateurs compris).
 /// </summary>
 /// <remarks>
-/// URI lue dans <c>ConnectionStrings:RabbitMq</c>, ex. <c>amqp://catalog:***@rabbitmq:5672/collector</c>
+/// URI lue dans <c>ConnectionStrings:RabbitMq</c>, ex. <c>amqps://catalog:***@rabbitmq:5671/collector</c>
 /// (en Kubernetes, injectée depuis un Secret). Chaque service a son propre utilisateur au moindre privilège :
 /// aucun service n'a le droit <c>configure</c>, la topologie appartient à l'infrastructure.
 /// </remarks>
@@ -47,6 +48,12 @@ public sealed class RabbitMqConnectionProvider(IConfiguration configuration, IHo
                     NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
                     RequestedHeartbeat = TimeSpan.FromSeconds(30),
                 };
+                // amqps:// (R-06) : certificat du broker vérifié par l'AC interne du cluster, nom compris
+                if (factory.Ssl.Enabled && InternalCertificateAuthority.CreateValidator(configuration) is { } validator)
+                {
+                    factory.Ssl.CertificateValidationCallback = validator;
+                }
+
                 _connection = await factory.CreateConnectionAsync(cancellationToken);
             }
 
