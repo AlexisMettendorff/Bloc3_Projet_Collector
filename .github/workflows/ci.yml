@@ -257,12 +257,15 @@ jobs:
         env:
           GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
         run: |
-          remote="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/collector-${{ matrix.image.name }}:${GITHUB_SHA}"
+          repo="ghcr.io/${GITHUB_REPOSITORY_OWNER,,}/collector-${{ matrix.image.name }}"
+          remote="$repo:${GITHUB_SHA}"
           echo "$GH_TOKEN" | docker login ghcr.io -u "$GITHUB_ACTOR" --password-stdin
           docker tag "$LOCAL_TAG" "$remote"
           docker push "$remote"
-          # On signe l'empreinte (immuable), jamais le tag
-          digest=$(docker inspect --format '{{index .RepoDigests 0}}' "$remote")
+          # On signe l'empreinte (immuable), jamais le tag. L'image porte aussi le nom local collector/… : on ne
+          # retient que l'empreinte du dépôt GHCR (sans nom de registre, cosign chercherait l'image sur Docker Hub)
+          digest=$(docker inspect --format '{{range .RepoDigests}}{{println .}}{{end}}' "$remote" | grep -m1 "^$repo@sha256:" || true)
+          if [ -z "$digest" ]; then echo "::error::Empreinte GHCR introuvable pour $remote"; exit 1; fi
           echo "IMAGE_DIGEST=$digest" >> "$GITHUB_ENV"
           echo "Image publiée : \`$digest\`" >> "$GITHUB_STEP_SUMMARY"
 
