@@ -1,0 +1,117 @@
+# Stockage objet S3 des sauvegardes PostgreSQL (action R-04, docs/08).
+# Bac à sable : Versity Gateway (passerelle S3 sur un volume, Apache 2.0), en HTTPS avec un certificat de l'AC
+# interne. Cible de production : stockage objet managé du fournisseur, dans une autre région et un autre compte
+# que le cluster, chiffré côté serveur, avec verrouillage d'objets (WORM) contre la suppression par un
+# attaquant ou un rançongiciel. Ici, le stockage partage le nœud du cluster : il protège contre l'erreur
+# humaine et la corruption logique, pas contre la perte du nœud (écart assumé du POC).
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: backup-store-tls
+  namespace: backup
+spec:
+  secretName: backup-store-tls
+  issuerRef: { name: collector-ca, kind: ClusterIssuer }
+  dnsNames: [backup-store.backup.svc, backup-store.backup.svc.cluster.local]
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+---
+apiVersion: v1
+kind: PersistentVolumeClaim
+metadata:
+  name: backup-store-data
+  namespace: backup
+spec:
+  accessModes: [ReadWriteOnce]
+  resources:
+    requests: { storage: 5Gi }
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: backup-store
+  namespace: backup
+spec:
+  selector: { app.kubernetes.io/name: backup-store }
+  ports:
+    - { name: https, port: 7070, targetPort: 7070 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: backup-store
+  namespace: backup
+  labels: { app.kubernetes.io/name: backup-store }
+spec:
+  replicas: 1
+  strategy: { type: Recreate }   # volume RWO
+  selector:
+    matchLabels: { app.kubernetes.io/name: backup-store }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: backup-store }
+    spec:
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10004
+        runAsGroup: 10004
+        fsGroup: 10004
+        seccompProfile: { type: RuntimeDefault }
+      initContainers:
+        # Un répertoire de premier niveau = un bucket ; métadonnées S3 dans un répertoire dédié (--sidecar),
+        # indépendamment du support des attributs étendus par le volume
+        - name: init-buckets
+          image: versity/versitygw:v1.12.0
+          command: ["sh", "-c", "mkdir -p /data/buckets/pg-backups /data/meta"]
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+            limits: { cpu: 100m, memory: 32Mi, ephemeral-storage: 32Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+      containers:
+        - name: gateway
+          image: versity/versitygw:v1.12.0
+          args:
+            - --port=:7070
+            - --cert=/tls/tls.crt
+            - --key=/tls/tls.key
+            - --health=/health
+            - --quiet
+            - posix
+            - --sidecar=/data/meta
+            - --fsync
+            - /data/buckets
+          env:
+            - name: ROOT_ACCESS_KEY_ID
+              valueFrom: { secretKeyRef: { name: backup-s3, key: username } }
+            - name: ROOT_SECRET_ACCESS_KEY
+              valueFrom: { secretKeyRef: { name: backup-s3, key: password } }
+          ports:
+            - { name: https, containerPort: 7070 }
+          readinessProbe:
+            httpGet: { path: /health, port: 7070, scheme: HTTPS }
+            periodSeconds: 10
+          livenessProbe:
+            httpGet: { path: /health, port: 7070, scheme: HTTPS }
+            periodSeconds: 20
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 20m, memory: 64Mi, ephemeral-storage: 16Mi }
+            limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 64Mi }
+          volumeMounts:
+            - { name: data, mountPath: /data }
+            - { name: tls, mountPath: /tls, readOnly: true }
+      volumes:
+        - name: data
+          persistentVolumeClaim: { claimName: backup-store-data }
+        - name: tls
+          secret: { secretName: backup-store-tls }

@@ -23,7 +23,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          image: collector/catalog-api:0.2.2
+          image: collector/catalog-api:0.2.3
           imagePullPolicy: IfNotPresent
           args: ["--migrate-only"]
           env:
@@ -70,7 +70,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          image: collector/notifications-api:0.2.2
+          image: collector/notifications-api:0.2.3
           imagePullPolicy: IfNotPresent
           args: ["--migrate-only"]
           env:

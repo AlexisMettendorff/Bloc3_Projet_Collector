@@ -40,10 +40,11 @@ flowchart LR
 | Couche | Composant | Version épinglée | Rôle |
 |---|---|---|---|
 | Entrée | Traefik (chart 43.3.1), cert-manager v1.22.0 | 3.x | HTTPS, redirection HTTP → HTTPS, certificats émis par une AC interne |
-| Applications | `catalog-api`, `notifications-api` | 0.2.2 | Images *chiseled* .NET 10 (sans shell ni gestionnaire de paquets), 137 Mo |
+| Applications | `catalog-api`, `notifications-api` | 0.2.3 | Images *chiseled* .NET 10 (sans shell ni gestionnaire de paquets), 137 Mo |
 | Données | CloudNativePG (chart 0.30.0) | PostgreSQL 18.7 | Une base et un rôle par service ; réplication synchrone |
 | Messagerie | RabbitMQ Cluster et Topology Operators v2.23.3 / v1.20.6 | RabbitMQ 4.3.4 | Topologie déclarée en CRD (vhost, exchanges, files, utilisateurs, permissions) |
-| Identité | Keycloak, image `collector/keycloak:26.8.3-1` | 26.8.3 | Image pré-compilée (`kc.sh build` dans [deploy/keycloak/Dockerfile](../deploy/keycloak/Dockerfile)) : démarrage `--optimized`, système de fichiers en lecture seule ; realm importé depuis le dépôt |
+| Identité | Keycloak, image `collector/keycloak:26.8.3-1` | 26.8.3 | Image pré-compilée (`kc.sh build` dans [deploy/keycloak/Dockerfile](../deploy/keycloak/Dockerfile)) : démarrage `--optimized`, système de fichiers en lecture seule ; realm dérivé du dépôt sans comptes de démonstration, puis configuré par kcadm (R-01, R-03 de [08](08-audit-securite-remediation.md)) |
+| Sauvegardes | Plugin Barman Cloud v0.16.0, Versity Gateway 1.12.0 (S3) | — | Archivage continu des WAL et sauvegarde quotidienne de PostgreSQL vers un stockage S3 isolé, en HTTPS ; restauration testée (R-04 de [08](08-audit-securite-remediation.md)) |
 | Observabilité | OTel Collector (chart 0.185.0), Prometheus (31.3.1), Grafana (10.5.15), Jaeger | Jaeger 2.20.0 | Traces, métriques, tableau de bord provisionné *as code* |
 
 Un seul script, [`deploy/k8s/deploy.ps1`](../deploy/k8s/deploy.ps1), enchaîne les étapes dans l'ordre des
@@ -52,8 +53,8 @@ dépendances, et attend à chaque fois l'état prêt :
 1. plateforme ;
 2. observabilité ;
 3. secrets ;
-4. PostgreSQL et RabbitMQ ;
-5. Keycloak ;
+4. stockage des sauvegardes, PostgreSQL (archivage vérifié, première sauvegarde réussie) et RabbitMQ ;
+5. Keycloak, puis sa configuration par kcadm ;
 6. migrations ;
 7. services, Ingress et politiques réseau.
 
@@ -68,10 +69,11 @@ Il est **idempotent** : il a été relancé 5 fois pendant la mise au point, sur
 | Secrets hors du dépôt | Mots de passe aléatoires de 32 caractères générés par `deploy.ps1` au premier passage, stockés uniquement dans des Secrets Kubernetes, puis réutilisés | Aucun secret de cluster dans Git ; les mots de passe `dev-only-*` ne servent qu'en local |
 | Moindre privilège des données | Un rôle PostgreSQL par service ; un utilisateur RabbitMQ par service, sans droit `configure` (catalog : écriture sur `catalog.events` uniquement ; notifications : lecture de sa seule file) | Testé en intégration (refus AMQP 403) |
 | Pods durcis | Pod Security Admission `restricted` sur `collector` et `identity` : non-root, `allowPrivilegeEscalation: false`, capabilities supprimées, seccomp `RuntimeDefault`, système de fichiers en lecture seule (Keycloak compris depuis l'étape CI de sécurité), UID et GID ≥ 10000 (pas de collision avec un utilisateur de l'hôte), limites CPU, mémoire et stockage éphémère, jeton de compte de service non monté | Pods admis ; tout pod non conforme est refusé ; `trivy config` : 0 constat sur les manifests (exceptions justifiées dans `.trivyignore.yaml`, voir [02 § 2.5](02-devsecops-cicd.md)) |
-| Isolation réseau | 18 NetworkPolicies : refus par défaut des flux entrants dans les 5 namespaces, puis ouverture flux par flux (ex. seul `collector` atteint PostgreSQL sur 5432, seul `ingress` atteint les API) | Parcours complet fonctionnel avec les politiques actives ; le test de charge a eu besoin d'une ouverture explicite (§ 7.4) |
+| Isolation réseau | 20 NetworkPolicies : refus par défaut des flux entrants dans les 6 namespaces, puis ouverture flux par flux (ex. seul `collector` atteint PostgreSQL sur 5432, seul `ingress` atteint les API, seuls les pods des API atteignent Keycloak, seuls les pods PostgreSQL atteignent le stockage des sauvegardes) | Parcours complet fonctionnel avec les politiques actives ; le test de charge a eu besoin d'une ouverture explicite (§ 7.4) |
 | Chiffrement | TLS en entrée (Traefik, TLS ≥ 1.2, suites AEAD, `sniStrict`) ; TLS entre services et PostgreSQL (`SSL Mode=Require`) | En-têtes HSTS et `nosniff` présents ; `nosniff` et `Cross-Origin-Resource-Policy` sont aussi posés par les services eux-mêmes (constat OWASP ZAP), donc sans dépendre de l'Ingress |
 | Exposition minimale | Ingress limité aux routes publiques des API ; pour Keycloak, seuls `/realms/collector` et `/resources` sont exposés (console d'administration non exposée) ; limitation de débit (50 req/s par IP, 20 sur Keycloak) | — |
 | Disponibilité | 2 réplicas minimum, `PodDisruptionBudget` (`minAvailable: 1`), sondes *startup*, *readiness* et *liveness* | Le PDB autorise une seule interruption volontaire à la fois (`ALLOWED DISRUPTIONS = 1`) |
+| Sauvegardes | Archivage continu des WAL (`archive_timeout` 60 s), sauvegarde quotidienne, rétention 30 jours ; stockage dans un namespace séparé, accès HTTPS vérifié par l'AC interne | Restauration chronométrée par [`restore-test.sh`](../deploy/k8s/backup/restore-test.sh) : RPO 11 s, RTO 47 s |
 
 ## 7.3 Observabilité
 
@@ -185,6 +187,9 @@ Chronologie de l'HPA au passage 1 (relevé toutes les 15 s et événements `Succ
 | D7 | PATCH en 400 et boucle de suivi sans fin dans les scripts | Windows PowerShell 5.1 retire les guillemets des arguments passés aux programmes natifs (JSON, filtres jsonpath) | Corps JSON passés par fichier ; jsonpath sans guillemets | Déjà rencontré en phase de développement : cela confirme la règle de ne pas passer de JSON en ligne de commande sous PS 5.1 |
 | D8 | Nouveau pod Keycloak jamais prêt pendant une mise à jour progressive | Pendant la mise à jour, l'ancien et le nouveau pod Keycloak forment un cluster (cache Infinispan, JGroups sur 7800/57800) : le refus par défaut bloquait ce flux, que le premier déploiement (un seul pod) n'avait pas révélé | Politique `allow-keycloak-cluster` (pods Keycloak entre eux, ports 7800 et 57800) | Une politique « refus par défaut » doit être testée dans tous les états du déploiement, mise à jour progressive comprise |
 | D9 | Message `libgssapi` au démarrage des API | Npgsql tente une négociation GSSAPI (Kerberos) avant TLS | `GSS Encryption Mode=Disable` dans les chaînes de connexion | Désactiver explicitement les mécanismes d'authentification inutilisés |
+| D10 | Première sauvegarde en échec : `requested plugin is not available` | La sauvegarde « immédiate » de la `ScheduledBackup` partait avant que le cluster ait redémarré avec le plugin | `immediate: false` ; `deploy.ps1` attend l'archivage continu, puis crée et attend une première sauvegarde | Vérifier l'état atteint plutôt que supposer que `kubectl apply` suffit |
+| D11 | `deploy.ps1` interrompu sans message après la configuration de Keycloak | kcadm écrit « Logging into… » sur stderr : sous redirection, PowerShell 5.1 en fait une erreur fatale | Appel encapsulé dans une fonction où seul le code de sortie fait foi (même principe qu'`Invoke-Native`) | Troisième occurrence d'un piège de PS 5.1 : les nouveaux scripts d'exploitation (sondes, restauration) sont écrits en bash |
+| D12 | Aucune sauvegarde initiale créée, sans erreur | En PowerShell 5.1, `$null -notmatch '…'` vaut faux : la condition « aucune sauvegarde réussie » n'était jamais vraie | Comparaison sur une chaîne (`"$x" -match`) | Tester aussi la branche « rien n'existe encore » d'un script idempotent |
 
 ## 7.6 Écarts avec la production et points pour l'audit (phase 3)
 

@@ -1,4 +1,33 @@
-# Pods de sonde de l'audit : simulent un conteneur compromis dans "collector" et un pod quelconque dans "default"
+# Pods de sonde de l'audit :
+# - audit-probe (collector) : conteneur compromis quelconque du namespace applicatif ;
+# - audit-probe-api (collector) : API compromise, avec le label des API (app.kubernetes.io/part-of: collector) ;
+#   aucun Service ne le sélectionne (les Services sélectionnent app.kubernetes.io/name) ;
+# - audit-probe (default) : pod quelconque hors des namespaces applicatifs.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-probe-api
+  namespace: collector
+  labels: { app.kubernetes.io/name: audit-probe-api, app.kubernetes.io/part-of: collector }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: probe
+      image: curlimages/curl:8.24.0
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+        limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }
+---
 apiVersion: v1
 kind: Pod
 metadata:

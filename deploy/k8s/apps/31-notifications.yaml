@@ -63,7 +63,7 @@ spec:
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: collector/notifications-api:0.2.2
+          image: collector/notifications-api:0.2.3
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 8080 }

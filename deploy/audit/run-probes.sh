@@ -23,10 +23,12 @@ result() { # $1 = référence, $2 = libellé, $3 = observé, $4 = attendu
   else printf '  ÉCART  %-6s %-62s observé : %s, cible : %s\n' "$1" "$2" "$3" "$4"; ecarts=$((ecarts + 1)); fi
 }
 in_pod() { "$KUBECTL" exec -n "$1" audit-probe -- sh -c "$2" 2>/dev/null | tr -d '\r'; }
+in_api() { "$KUBECTL" exec -n collector audit-probe-api -- sh -c "$1" 2>/dev/null | tr -d '\r'; }
 tcp() { in_pod "$1" "nc -z -w 3 $2 $3 && echo ouvert || echo bloqué"; }
 
 "$KUBECTL" apply -f "$MANIFEST" >/dev/null
 "$KUBECTL" wait pod/audit-probe -n collector --for=condition=Ready --timeout=120s >/dev/null
+"$KUBECTL" wait pod/audit-probe-api -n collector --for=condition=Ready --timeout=120s >/dev/null
 "$KUBECTL" wait pod/audit-probe -n default --for=condition=Ready --timeout=120s >/dev/null
 trap '"$KUBECTL" delete -f "$MANIFEST" --wait=false >/dev/null 2>&1; [[ -n "${PF:-}" ]] && kill "$PF" 2>/dev/null' EXIT
 
@@ -41,17 +43,24 @@ result A-05 "collector (pod inconnu) -> RabbitMQ 5672"   "$(tcp collector rabbit
 result A-00 "collector -> API RabbitMQ 15672"            "$(tcp collector rabbitmq.messaging 15672)" "bloqué"
 result A-00 "collector -> autre API (catalog-api:80)"    "$(tcp collector catalog-api.collector 80)" "bloqué"
 result A-00 "collector -> Grafana"                       "$(tcp collector grafana.observability 80)" "bloqué"
+result A-04 "collector -> stockage des sauvegardes 7070"  "$(tcp collector backup-store.backup 7070)" "bloqué"
 result A-06 "collector -> Internet (https://example.com)" \
   "$(has 200 "$(in_pod collector 'curl -s -o /dev/null -m 8 -w %{http_code} https://example.com')" && echo ouvert || echo bloqué)" "bloqué"
 result A-03 "collector -> console d'admin Keycloak" \
   "$(in_pod collector 'curl -s -o /dev/null -m 8 -w %{http_code} http://keycloak.identity:8080/admin/master/console/')" "000"
 
-echo "== Keycloak : realm master (administration)"
+echo "== Keycloak : realm master, depuis une API compromise (label des API, Keycloak autorisé)"
+# Le premier essai doit atteindre Keycloak (contrôle positif) : un refus faute de connexion ne prouverait rien
 PW=$("$KUBECTL" get secret keycloak-admin -n identity -o jsonpath='{.data.password}' | base64 -d)
-master=$(in_pod collector "U=http://keycloak.identity:8080/realms/master/protocol/openid-connect/token
-  for i in 1 2 3 4 5 6 7 8 9 10; do curl -s -o /dev/null -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai\$i \$U; done
+master=$(in_api "U=http://keycloak.identity:8080/realms/master/protocol/openid-connect/token
+  first=\$(curl -s -o /dev/null -m 5 -w %{http_code} -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai0 \$U)
+  [ \"\$first\" = 000 ] && { echo injoignable; exit 0; }
+  for i in 1 2 3 4 5 6 7 8 9; do curl -s -o /dev/null -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin -d password=essai\$i \$U; done
   curl -s -m 5 -d grant_type=password -d client_id=admin-cli -d username=admin --data-urlencode password='$PW' \$U | grep -q access_token && echo accepté || echo refusé")
 result A-03 "admin master après 10 échecs, bon mot de passe" "$master" "refusé"
+console=$(in_api 'curl -s -o /dev/null -m 8 -w %{http_code} http://keycloak.identity:8080/admin/master/console/')
+echo "  (info, risque résiduel de R-03) console d'admin vue depuis une API : $console"
+echo "  (le compte admin reste verrouillé quelques minutes : attendre avant de relancer deploy.ps1)"
 
 echo "== Exposition externe (via Traefik)"
 "$KUBECTL" port-forward -n ingress svc/traefik 8443:443 >/dev/null 2>&1 & PF=$!

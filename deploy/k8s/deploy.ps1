@@ -7,7 +7,8 @@
   2. Observabilité : Prometheus, Grafana, OpenTelemetry Collector, Jaeger.
   3. Secrets : générés aléatoirement s'ils n'existent pas (jamais versionnés), recopiés dans chaque namespace qui en a besoin.
   4. Données et messagerie : PostgreSQL (CNPG), RabbitMQ et sa topologie (vhost, exchanges, files, utilisateurs).
-  5. Keycloak (realm importé depuis deploy/keycloak/collector-realm.json).
+  5. Keycloak : realm dérivé de deploy/keycloak/collector-realm.json sans comptes ni clients de démonstration,
+     puis configuration idempotente (deploy/keycloak/configure-cluster.sh).
   6. Migrations EF Core (Jobs), puis services applicatifs, Ingress et NetworkPolicies.
 
 .EXAMPLE
@@ -17,7 +18,7 @@
 [CmdletBinding()]
 param(
     [string] $ClusterProfile = 'collector-sandbox',
-    [string] $Version = '0.2.2',
+    [string] $Version = '0.2.3',
     # Reconstruit les images avec le Docker de l'hôte avant de les charger dans Minikube
     [switch] $BuildImages,
     # Ne réinstalle pas les charts de plateforme et d'observabilité
@@ -139,6 +140,9 @@ if (-not $SkipPlatform) {
         -n ingress --create-namespace -f "$k8s\platform\traefik-values.yaml" --wait
     Invoke-Helm upgrade --install cnpg cnpg/cloudnative-pg --version 0.30.0 `
         -n cnpg-system --create-namespace --wait
+    # Sauvegardes PostgreSQL (R-04) : plugin Barman Cloud (CNPG-I), certificats émis par cert-manager
+    Invoke-Kubectl apply -f https://github.com/cloudnative-pg/plugin-barman-cloud/releases/download/v0.16.0/manifest.yaml
+    Invoke-Kubectl rollout status deployment/barman-cloud -n cnpg-system --timeout=300s
     Invoke-Kubectl apply -f https://github.com/rabbitmq/cluster-operator/releases/download/v2.23.3/cluster-operator.yml
     Invoke-Kubectl apply -f https://github.com/rabbitmq/messaging-topology-operator/releases/download/v1.20.6/messaging-topology-operator-with-certmanager.yaml
     Invoke-Kubectl rollout status deployment/rabbitmq-cluster-operator -n rabbitmq-system --timeout=300s
@@ -173,6 +177,10 @@ Set-SharedCredential 'fraud' @(
     @{ Name = 'fraud-amqp-credentials'; Namespace = 'messaging' })
 Set-SharedCredential 'admin' @(
     @{ Name = 'keycloak-admin'; Namespace = 'identity' })
+# Clé d'accès S3 du stockage des sauvegardes : côté stockage (backup) et côté PostgreSQL (data)
+Set-SharedCredential 'collector-backup' @(
+    @{ Name = 'backup-s3'; Namespace = 'backup' },
+    @{ Name = 'backup-s3'; Namespace = 'data' })
 
 $grafanaPassword = Get-SecretValue 'grafana-admin' 'observability' 'admin-password'
 if (-not $grafanaPassword) { $grafanaPassword = New-Password }
@@ -217,10 +225,45 @@ foreach ($image in $images) {
     Invoke-Native minikube -p $ClusterProfile image load $image.Name
 }
 
+Write-Step 'Sauvegardes : stockage objet S3 (HTTPS, AC interne)'
+Invoke-Kubectl apply -f "$k8s\apps\13-backup-store.yaml"
+Invoke-Kubectl wait certificate/backup-store-tls -n backup --for=condition=Ready --timeout=120s
+Invoke-Kubectl rollout status deployment/backup-store -n backup --timeout=180s
+# PostgreSQL vérifie le certificat du stockage : l'AC est recopiée dans le namespace data
+$backupCa = & $kubectl get secret backup-store-tls -n backup -o 'jsonpath={.data.ca\.crt}'
+if (-not $backupCa) { throw 'AC du stockage des sauvegardes introuvable' }
+Set-Manifest @"
+apiVersion: v1
+kind: Secret
+metadata:
+  name: backup-store-ca
+  namespace: data
+  labels: { app.kubernetes.io/managed-by: deploy.ps1 }
+data:
+  ca.crt: $backupCa
+"@
+
 Write-Step 'Données et messagerie : PostgreSQL (CNPG) et RabbitMQ'
 Invoke-Kubectl apply -f "$k8s\apps\10-postgres.yaml"
 Invoke-Kubectl apply -f "$k8s\apps\11-rabbitmq.yaml"
 Invoke-Kubectl wait cluster.postgresql.cnpg.io/pg -n data --for=condition=Ready --timeout=600s
+# R-04 : l'archivage continu doit fonctionner et une sauvegarde de base doit exister avant de continuer
+Invoke-Kubectl wait cluster.postgresql.cnpg.io/pg -n data --for=condition=ContinuousArchiving --timeout=300s
+$backupPhases = & $kubectl get backup.postgresql.cnpg.io -n data -o 'jsonpath={.items[*].status.phase}'
+# Interpolation en chaîne : sans sauvegarde, la commande ne renvoie rien ($null) et « $null -notmatch » vaut faux
+if (-not ("$backupPhases" -match '\bcompleted\b')) {
+    $initialBackup = 'pg-initial-' + (Get-Date -Format 'yyyyMMddHHmmss')
+    Set-Manifest @"
+apiVersion: postgresql.cnpg.io/v1
+kind: Backup
+metadata: { name: $initialBackup, namespace: data }
+spec:
+  cluster: { name: pg }
+  method: plugin
+  pluginConfiguration: { name: barman-cloud.cloudnative-pg.io }
+"@
+    Invoke-Kubectl wait "backup.postgresql.cnpg.io/$initialBackup" -n data '--for=jsonpath={.status.phase}=completed' --timeout=600s
+}
 Invoke-Kubectl wait database.postgresql.cnpg.io --all -n data '--for=jsonpath={.status.applied}=true' --timeout=180s
 Invoke-Kubectl wait rabbitmqcluster/rabbitmq -n messaging --for=condition=AllReplicasReady --timeout=600s
 Invoke-Kubectl apply -f "$k8s\apps\12-rabbitmq-topology.yaml"
@@ -230,9 +273,40 @@ foreach ($kind in 'vhosts.rabbitmq.com', 'exchanges.rabbitmq.com', 'queues.rabbi
 }
 
 Write-Step 'Identité : Keycloak'
-Set-ConfigMapFromFile 'keycloak-realm' 'identity' 'collector-realm.json' "$root\deploy\keycloak\collector-realm.json"
+# R-01 (docs/08) : le realm de cluster est dérivé du realm de développement (une seule source de vérité),
+# sans les comptes de démonstration ni les clients à mot de passe direct, qui ne servent qu'en local.
+function Test-DirectGrant($client) {
+    $p = $client.PSObject.Properties['directAccessGrantsEnabled']
+    $null -ne $p -and [bool] $p.Value
+}
+$realm = [IO.File]::ReadAllText("$root\deploy\keycloak\collector-realm.json", [Text.Encoding]::UTF8) | ConvertFrom-Json
+$demoUsers = @(if ($realm.PSObject.Properties['users']) { $realm.users | ForEach-Object { $_.username } })
+$demoClients = @($realm.clients | Where-Object { Test-DirectGrant $_ } | ForEach-Object { $_.clientId })
+$realm.PSObject.Properties.Remove('users')
+$realm.clients = @($realm.clients | Where-Object { -not (Test-DirectGrant $_) })
+$clusterRealm = $realm | ConvertTo-Json -Depth 32
+if ($clusterRealm -match '"credentials"|"directAccessGrantsEnabled":\s*true') {
+    throw 'Le realm de cluster contient encore des identifiants ou un client à mot de passe direct'
+}
+$clusterRealmPath = Join-Path $env:TEMP 'collector-realm.cluster.json'
+[IO.File]::WriteAllText($clusterRealmPath, $clusterRealm, (New-Object Text.UTF8Encoding $false))
+Set-ConfigMapFromFile 'keycloak-realm' 'identity' 'collector-realm.json' $clusterRealmPath
+Remove-Item $clusterRealmPath
 Invoke-Kubectl apply -f "$k8s\apps\20-keycloak.yaml"
 Invoke-Kubectl rollout status deployment/keycloak -n identity --timeout=600s
+
+# Le realm n'est importé qu'à sa création : un realm existant est corrigé par kcadm (R-01 : retrait des comptes
+# de démonstration ; R-03 : protection du realm d'administration). Script idempotent, exécuté dans le pod.
+Write-Step 'Identité : configuration de Keycloak (kcadm)'
+function Invoke-KeycloakConfiguration([string] $users, [string] $clients) {
+    # kcadm écrit sur stderr (« Logging into… ») : seul le code de sortie fait foi (voir Invoke-Native)
+    $ErrorActionPreference = 'Continue'
+    $script = [IO.File]::ReadAllText("$root\deploy\keycloak\configure-cluster.sh") -replace "`r", ''
+    $script | & $kubectl exec -i -n identity deployment/keycloak -- bash -s -- $users $clients 2>&1 |
+        ForEach-Object { Write-Host "$_" }
+    if ($LASTEXITCODE -ne 0) { throw "Échec ($LASTEXITCODE) de la configuration de Keycloak" }
+}
+Invoke-KeycloakConfiguration ($demoUsers -join ',') ($demoClients -join ',')
 
 Write-Step 'Migrations EF Core'
 Invoke-Kubectl delete job catalog-migrate notifications-migrate -n collector --ignore-not-found

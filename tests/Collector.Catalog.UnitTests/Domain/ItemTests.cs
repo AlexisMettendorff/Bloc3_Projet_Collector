@@ -44,6 +44,17 @@ public sealed class ItemTests
     }
 
     [Fact]
+    public void Obfuscated_contact_information_requires_manual_review_instead_of_rejection()
+    {
+        // Heuristique (R-02) : un humain tranche, un faux positif ne bloque pas le vendeur
+        var item = Submit(description: "Poster en très bon état, écrivez à jean.dupont arobase gmail point com");
+
+        Assert.Equal(ItemStatus.ManualReview, item.Status);
+        Assert.Null(item.RejectionReason);
+        Assert.Null(item.PublishedAt);
+    }
+
+    [Fact]
     public void Price_above_category_ceiling_requires_manual_review()
     {
         var item = Submit(price: 15_000m);

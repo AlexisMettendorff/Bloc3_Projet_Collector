@@ -1,4 +1,4 @@
-﻿using Collector.Contracts.Events;
+using Collector.Contracts.Events;
 
 namespace Collector.Catalog.Api.Domain;
 
@@ -83,17 +83,23 @@ public sealed class Item
         return item;
     }
 
-    /// <summary>Contrôle automatique (US-03) : RG-07 (coordonnées) puis RG-08 (prix plafond).</summary>
+    /// <summary>
+    /// Contrôle automatique (US-03) : RG-07 (coordonnées) puis RG-08 (prix plafond).
+    /// Une coordonnée en clair est refusée ; une coordonnée masquée (heuristique) part en revue manuelle.
+    /// </summary>
     private void ApplyAutomatedControl(Category category, DateTimeOffset now)
     {
-        if (ContactInfoDetector.ContainsContactInfo(Title) || ContactInfoDetector.ContainsContactInfo(Description))
+        var contactRisk = (ContactInfoRisk)Math.Max(
+            (int)ContactInfoDetector.Assess(Title), (int)ContactInfoDetector.Assess(Description));
+
+        if (contactRisk == ContactInfoRisk.Explicit)
         {
             Status = ItemStatus.Rejected;
             RejectionReason = ItemRules.RejectionContactInfo;
             return;
         }
 
-        if (category.RequiresManualReview(Price))
+        if (contactRisk == ContactInfoRisk.Suspected || category.RequiresManualReview(Price))
         {
             Status = ItemStatus.ManualReview;
             return;

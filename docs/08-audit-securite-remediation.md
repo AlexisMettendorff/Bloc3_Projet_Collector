@@ -174,7 +174,7 @@ Ces contrôles forment les **bonnes pratiques de sécurité intégrées au POC**
 | **R-01** Séparer la démonstration de l'environnement déployé | A-01 | Realm de cluster **sans utilisateurs** ; comptes de démo conservés dans un fichier réservé à Docker Compose et aux tests ; `collector-cli` absent du realm de cluster (comptes de test du scénario de charge en écriture créés par script, avec mots de passe aléatoires) ; règle Gitleaks personnalisée pour les mots de passe d'un export de realm | Lead dev | 0,5 j | Sonde A-01 : « refusé » |
 | **R-02** Renforcer RG-07 | A-02 | (1) Normaliser avant détection : forme NFKC (chiffres pleine chasse), retrait des séparateurs entre chiffres, nombres en lettres, mots `arobase`/`at`/`point`/`dot`. (2) Extensions de domaine tirées de la liste publique des suffixes plutôt que d'une liste fixe. (3) Pseudonymes `@…` et raccourcisseurs d'URL. (4) Un **score de suspicion** envoie l'annonce en revue manuelle (déjà prévue par RG-08) au lieu d'un refus sec, ce qui limite l'effet des faux positifs. (5) Signalement par les acheteurs | Dév. back-end + PO | 2 j | Test `Detects_obfuscated_contact_information` réactivé et vert ; corpus de descriptions ordinaires toujours sans faux positif |
 | **R-03** Fermer l'administration de Keycloak | A-03 | Protection contre la force brute et politique de mot de passe sur `master` ; administrateur nominatif avec OTP, puis suppression du compte d'amorçage ; Keycloak joignable depuis `collector` par les seuls pods des API (podSelector) ; administration réservée au `kubectl port-forward` d'un opérateur | Lead dev + DevOps | 1 j | Sondes A-03 : console inaccessible depuis `collector`, compte verrouillé après 10 échecs |
-| **R-04** Sauvegarder PostgreSQL | A-04 | Sauvegardes CNPG vers un stockage objet chiffré (MinIO en bac à sable, stockage objet du fournisseur en production) ; archivage continu des WAL (restauration à un instant donné) ; rétention 30 jours ; **test de restauration mensuel chronométré** | DevOps (lead dev en attendant le recrutement) | 2 j | Restauration réussie, RPO < 5 min et RTO < 1 h mesurés |
+| **R-04** Sauvegarder PostgreSQL | A-04 | Sauvegardes CNPG vers un stockage objet chiffré (S3 compatible en bac à sable, stockage objet du fournisseur en production) ; archivage continu des WAL (restauration à un instant donné) ; rétention 30 jours ; **test de restauration mensuel chronométré** | DevOps (lead dev en attendant le recrutement) | 2 j | Restauration réussie, RPO < 5 min et RTO < 1 h mesurés |
 
 ### Horizon 2 : sprints 2 et 3, avant la mise en production
 
@@ -230,17 +230,39 @@ développeurs à prendre ces actions en binôme.
 | Risque | Pourquoi il est accepté | Suivi |
 |---|---|---|
 | Contournement de RG-07 par un vendeur déterminé (en images, en plusieurs messages) | Aucune détection automatique n'est exhaustive ; ce qui protège vraiment la commission, c'est l'intérêt du paiement sur le site (protection de l'acheteur, avis) | Taux d'annonces signalées puis confirmées, mesuré par la revue manuelle |
-| CVE Keycloak sans correctif publié | Aucune version corrigée n'existe ; l'administration n'est plus atteignable après R-03 | Scan nocturne ; mise à jour sous 7 jours après publication du correctif |
+| CVE Keycloak sans correctif publié | Aucune version corrigée n'existe ; après R-03, Keycloak n'est plus joignable que par les API et l'administration est protégée contre la force brute | Scan nocturne ; mise à jour sous 7 jours après publication du correctif |
+| Console d'administration Keycloak encore joignable depuis un pod d'API compromis (constat après R-03) | Le filtrage par chemin (`/admin`) relève de la couche 7, hors de portée des NetworkPolicies. Le mot de passe aléatoire de 32 caractères et le verrouillage après 10 échecs rendent l'attaque impraticable à court terme | Fermé en horizon 2 par une politique d'autorisation du maillage de services (R-06) ou un nom d'hôte d'administration dédié |
+| Sauvegardes sur le même nœud que la base (bac à sable) | Limite propre à Minikube : elles protègent contre l'erreur humaine et la corruption logique, pas contre la perte du nœud | En production : stockage objet managé, autre région, verrouillage d'objets (WORM) |
 | Cluster de démonstration sur un seul nœud | Limite propre à Minikube, sans objet en production | — |
 
-## 8.5 Suivi
+## 8.5 Mise en œuvre de l'horizon 1 (19/12/2026)
 
-| Indicateur | Valeur de l'audit (19/12/2026) | Cible avant mise en production |
-|---|---|---|
-| Écarts relevés par `run-probes.sh` | **7 / 21** | 0 |
-| Constats critiques et élevés ouverts | **4** | 0 |
-| Contournements RG-07 détectés (corpus) | **1 / 12** | 12 / 12, sans faux positif |
-| Restauration de sauvegarde testée | Jamais | Mensuelle, RPO < 5 min, RTO < 1 h |
+L'horizon 1 a été livré dès la fin de l'audit, avant tout autre développement. C'est une application directe de la
+règle n° 1 : les constats critiques et élevés bloquent tout le reste.
+
+| Action | Ce qui a été livré | Écart par rapport au plan | Preuve de clôture |
+|---|---|---|---|
+| **R-01** | Le realm de cluster est **dérivé** de `collector-realm.json` par `deploy.ps1` : comptes de démonstration et clients à mot de passe direct sont retirés, et le script **refuse de déployer** s'il en reste. Les comptes déjà importés ont été supprimés par kcadm ([`configure-cluster.sh`](../deploy/keycloak/configure-cluster.sh), idempotent). Une règle Gitleaks ([`.gitleaks.toml`](../.gitleaks.toml)) détecte tout mot de passe dans un export de realm, sauf les `*-dev-password` du seul fichier de développement | Une dérivation plutôt qu'un second fichier : une seule source de vérité, donc pas de dérive entre les deux realms | Sonde A-01 : **refusé** ; le realm dérivé s'importe dans un Keycloak vierge (2 clients, 0 compte) ; la règle Gitleaks détecte une copie des comptes hors du fichier autorisé, et l'historique reste à 0 fuite |
+| **R-02** | Détecteur à deux niveaux : une coordonnée **en clair** est refusée, une coordonnée **masquée** envoie l'article en **revue manuelle**. Normalisation NFKC, retrait des séparateurs entre chiffres, numéros internationaux `+…`, `arobase`/`[at]`/`(dot)`/`point`, pseudonymes `@…`, domaine suivi d'un chemin quelle que soit l'extension, suite de 5 nombres écrits en lettres | Liste élargie d'extensions courantes plutôt que la liste publique des suffixes, qui produirait trop de faux positifs sur les fautes de frappe (« neuf.De plus »). Signalement par les acheteurs reporté : il suppose la fiche article du front, hors POC | Corpus d'abus **12/12** (test réactivé) ; **0 faux positif** sur 13 descriptions ordinaires, dont 8 ajoutées pour l'occasion (ISBN, code-barres EAN, dates, numéro de série, « point de retrait »…) ; 3 scénarios Gherkin ajoutés à US-03 (36 au total) ; 100 % des branches du détecteur couvertes |
+| **R-03** | Realm `master` : verrouillage temporaire après 10 échecs (attente croissante jusqu'à 15 min) et politique de mot de passe (16 caractères). Keycloak n'est plus joignable que par les pods des API (`namespaceSelector` **et** `podSelector`) | Administrateur nominatif avec OTP reporté en horizon 2 : kcadm, utilisé par le déploiement, ne gère pas l'OTP. Il faut d'abord un compte de service dédié au déploiement. Console encore joignable depuis une API compromise (risque résiduel ci-dessus) | Sondes A-03 : console **inaccessible** depuis un pod quelconque de `collector` ; depuis une API, après 10 échecs, le bon mot de passe est **refusé** (le test vérifie d'abord que Keycloak est joignable) |
+| **R-04** | Plugin Barman Cloud v0.16.0 (l'intégration native disparaît en CNPG 1.32) ; archivage continu des WAL (`archive_timeout` 60 s) ; sauvegarde quotidienne à 02:00 ; rétention 30 jours ; stockage S3 **Versity Gateway 1.12** dans un namespace `backup` isolé, en **HTTPS vérifié** par l'AC interne ; `deploy.ps1` garantit l'archivage et une première sauvegarde réussie ; test de restauration chronométré ([`restore-test.sh`](../deploy/k8s/backup/restore-test.sh)) | Versity Gateway plutôt que MinIO : MinIO ne publie plus d'images communautaires | Restauration complète dans un cluster éphémère : **RPO mesuré 11 s** (cible 300 s), **RTO mesuré 47 s** (cible 3 600 s), nombre d'articles identique ; sonde A-04 : stockage **inaccessible** depuis `collector` |
+
+**Incidents de mise en œuvre**, ajoutés au journal des incidents de [07 § 7.5](07-deploiement-montee-en-charge.md) :
+- la sauvegarde « immédiate » de la planification partait avant que le plugin soit actif dans le cluster et échouait ;
+- kcadm écrit sur stderr, et Windows PowerShell 5.1 en faisait une erreur fatale ;
+- en PowerShell 5.1, `$null -notmatch` vaut faux, donc la sauvegarde initiale n'était jamais créée.
+
+Ces trois incidents ont été vus parce que `deploy.ps1` **vérifie** l'état atteint (sauvegarde réussie) au lieu de
+supposer que l'application des manifests suffit.
+
+## 8.6 Suivi
+
+| Indicateur | Audit (19/12/2026) | Après l'horizon 1 (19/12/2026) | Cible avant mise en production |
+|---|---|---|---|
+| Écarts relevés par `run-probes.sh` | **7 / 21** | **4 / 22** (A-05 ×2, A-06, A-12 : horizon 2) | 0 |
+| Constats critiques et élevés ouverts | **4** | **0** | 0 |
+| Contournements RG-07 détectés (corpus) | **1 / 12** | **12 / 12**, 0 faux positif sur 13 textes ordinaires | 12 / 12, sans faux positif |
+| Restauration de sauvegarde testée | Jamais | **RPO 11 s, RTO 47 s** | Mensuelle, RPO < 5 min, RTO < 1 h |
 
 Le plan est relu à chaque fin de sprint. Les constats nouveaux remontés par la CI ou les sondes y sont ajoutés avec
 la même cotation. Ces indicateurs complètent l'indicateur 3 (sécurité) de [01](01-indicateurs-qualite.md).
@@ -258,6 +280,7 @@ les angles morts de ses concepteurs.
 Cluster déployé au préalable par `./deploy/k8s/deploy.ps1` (voir [07](07-deploiement-montee-en-charge.md)), puis :
 
 ```bash
-deploy/audit/run-probes.sh              # 21 contrôles, résumé « Écarts par rapport à la cible »
-dotnet test tests/Collector.Catalog.UnitTests   # corpus RG-07 : 1 test ignoré tant que R-02 n'est pas livré
+deploy/audit/run-probes.sh              # 22 contrôles, résumé « Écarts par rapport à la cible »
+deploy/k8s/backup/restore-test.sh       # restauration chronométrée : RPO et RTO mesurés
+dotnet test tests/Collector.Catalog.UnitTests   # corpus d'abus RG-07 et garde-fous contre les faux positifs
 ```

@@ -1,0 +1,26 @@
+# Cluster éphémère du test de restauration (R-04, docs/08) : restauré depuis les sauvegardes du cluster "pg"
+# (sauvegarde de base + WAL archivés jusqu'au dernier disponible), puis supprimé par restore-test.sh.
+# Il n'archive pas ses propres WAL (pas de section plugins) : il ne pollue pas le stockage des sauvegardes.
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg-restore-test
+  namespace: data
+spec:
+  instances: 1
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  storage:
+    size: 1Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  bootstrap:
+    recovery:
+      source: origin
+  externalClusters:
+    - name: origin
+      plugin:
+        name: barman-cloud.cloudnative-pg.io
+        parameters:
+          barmanObjectName: pg-backups
+          serverName: pg

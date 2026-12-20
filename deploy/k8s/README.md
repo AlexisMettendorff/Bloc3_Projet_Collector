@@ -53,9 +53,11 @@ kubectl get secret grafana-admin -n observability -o jsonpath='{.data.admin-pass
 | `platform/cert-issuers.yaml` | AC interne (cert-manager) qui signe les certificats des Ingress |
 | `platform/observability/` | Valeurs Helm de Prometheus, Grafana, OTel Collector ; Jaeger ; tableau de bord Grafana (as code) |
 | `apps/00-namespaces.yaml` | Namespaces et niveaux Pod Security Admission (`restricted` pour les applications) |
-| `apps/10-postgres.yaml` | Cluster CNPG (primaire + réplica synchrone), une base et un rôle par service |
+| `apps/10-postgres.yaml` | Cluster CNPG (primaire + réplica synchrone), une base et un rôle par service ; archivage des WAL et sauvegarde quotidienne (plugin Barman Cloud) |
+| `apps/13-backup-store.yaml` | Stockage S3 des sauvegardes (Versity Gateway), namespace `backup`, HTTPS par l'AC interne |
+| `backup/restore-test.sh` | Test de restauration chronométré (RPO, RTO), à exécuter chaque mois |
 | `apps/11-rabbitmq.yaml`, `apps/12-rabbitmq-topology.yaml` | Broker, vhost, exchanges, files quorum, DLX, un utilisateur par service (moindre privilège) |
-| `apps/20-keycloak.yaml` | Keycloak, realm `collector` importé depuis `deploy/keycloak/collector-realm.json` |
+| `apps/20-keycloak.yaml` | Keycloak, realm `collector` dérivé de `deploy/keycloak/collector-realm.json` **sans** les comptes ni le client de démonstration, puis configuré par `deploy/keycloak/configure-cluster.sh` |
 | `apps/migrations/migrations.yaml` | Jobs de migration EF Core (`--migrate-only`), exécutés avant les réplicas |
 | `apps/30-catalog.yaml`, `apps/31-notifications.yaml` | Deployments durcis, Services, HPA, PDB |
 | `apps/40-ingress.yaml` | Ingress TLS, en-têtes de sécurité, limitation de débit |

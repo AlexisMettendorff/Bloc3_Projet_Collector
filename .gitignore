@@ -283,6 +283,8 @@ Generated_Code/
 # because we have git ;-)
 _UpgradeReport_Files/
 Backup*/
+# ... sauf les sauvegardes PostgreSQL du déploiement (motif insensible à la casse sous Windows)
+!deploy/k8s/backup/
 UpgradeLog*.XML
 UpgradeLog*.htm
 ServiceFabricBackup/

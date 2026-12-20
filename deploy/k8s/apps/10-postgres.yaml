@@ -12,7 +12,17 @@ metadata:
 spec:
   instances: 2
   imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  # Sauvegardes (R-04, docs/08) : archivage continu des WAL + sauvegarde de base quotidienne, par le plugin
+  # Barman Cloud (l'intégration native barmanObjectStore disparaît en CloudNativePG 1.32)
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: pg-backups
   postgresql:
+    parameters:
+      # Borne le RPO en période creuse : un segment WAL partiel est archivé au plus tard toutes les 60 s
+      archive_timeout: "60s"
     synchronous:
       method: any
       number: 1
@@ -47,6 +57,44 @@ spec:
         login: true
         passwordSecret:
           name: keycloak-db-credentials
+---
+# Destination des sauvegardes : stockage objet du namespace backup (13-backup-store.yaml), en HTTPS vérifié
+# par l'AC interne (Secret backup-store-ca recopié par deploy.ps1). Rétention : 30 jours, restauration
+# possible à n'importe quel instant de cette fenêtre (PITR).
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: pg-backups
+  namespace: data
+spec:
+  retentionPolicy: "30d"
+  configuration:
+    destinationPath: s3://pg-backups/
+    endpointURL: https://backup-store.backup.svc:7070
+    endpointCA: { name: backup-store-ca, key: ca.crt }
+    s3Credentials:
+      accessKeyId: { name: backup-s3, key: username }
+      secretAccessKey: { name: backup-s3, key: password }
+    wal:
+      compression: gzip
+      maxParallel: 2
+    data:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: pg-daily
+  namespace: data
+spec:
+  schedule: "0 0 2 * * *"   # tous les jours à 02:00 (format à 6 champs, secondes en tête)
+  # Pas de sauvegarde immédiate : créée avec le cluster, elle partirait avant que le plugin y soit actif et
+  # échouerait. deploy.ps1 crée la première sauvegarde une fois l'archivage continu confirmé.
+  immediate: false
+  backupOwnerReference: self
+  cluster: { name: pg }
+  method: plugin
+  pluginConfiguration: { name: barman-cloud.cloudnative-pg.io }
 ---
 apiVersion: postgresql.cnpg.io/v1
 kind: Database

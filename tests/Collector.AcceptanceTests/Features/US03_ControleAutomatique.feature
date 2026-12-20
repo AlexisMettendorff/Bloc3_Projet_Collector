@@ -20,6 +20,17 @@ Fonctionnalité: US-03 Contrôle automatique des articles
       | "appelez le 06 12 34 56 78"  |
       | "voir sur www.autre-site.fr" |
 
+  Plan du scénario: Un article contenant des coordonnées masquées part en revue manuelle
+    Quand un vendeur soumet un article dont la description contient <coordonnée masquée>
+    Alors l'article a le statut "En revue manuelle"
+    Et il n'apparaît pas dans le catalogue public
+
+    Exemples:
+      | coordonnée masquée                        |
+      | "écrivez à jean arobase gmail point com"  |
+      | "appelez le 0 6 1 2 3 4 5 6 7 8"          |
+      | "retrouvez-moi sur insta : @jean_collec"  |
+
   Scénario: Un prix au-dessus du plafond de la catégorie déclenche une revue manuelle
     Étant donné la catégorie "posters" avec un prix plafond de 2 000 €
     Quand un vendeur soumet un poster au prix de 15 000 €

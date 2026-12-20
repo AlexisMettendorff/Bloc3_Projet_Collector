@@ -61,7 +61,7 @@ Exigences non fonctionnelles principales : sécurité (paiement, RGPD), internat
 | RG-04 | Frais de port : 0 à 100 € |
 | RG-05 | 1 à 10 photos par article |
 | RG-06 | La catégorie doit exister (catégories créées par l'administrateur uniquement) |
-| RG-07 | Le titre et la description ne doivent contenir **ni email, ni numéro de téléphone, ni lien externe** (interdiction des transactions hors plateforme) |
+| RG-07 | Le titre et la description ne doivent contenir **ni email, ni numéro de téléphone, ni lien externe** (interdiction des transactions hors plateforme). Une coordonnée **en clair** entraîne le refus ; une coordonnée **masquée** (« arobase », chiffres espacés, nombre en lettres, pseudonyme `@…`, lien raccourci), repérée par heuristique, envoie l'article en **revue manuelle**. Cette distinction a été ajoutée après l'audit ([08](08-audit-securite-remediation.md), action R-02) |
 | RG-08 | Chaque catégorie a un **prix plafond** de revue : au-delà, l'article part en revue manuelle (le segment de Collector exclut le luxe ; un prix très élevé est suspect). La règle s'applique aussi à un changement de prix d'un article publié |
 | RG-09 | Le montant net du vendeur est égal au prix moins la commission de 5 %, arrondi au centime |
 | RG-10 | Seul le vendeur propriétaire modifie le prix d'un article, et seulement si l'article est publié ou en revue manuelle |
@@ -74,8 +74,8 @@ Exigences non fonctionnelles principales : sécurité (paiement, RGPD), internat
 stateDiagram-v2
     [*] --> EnContrôle : le vendeur soumet l'article
     EnContrôle --> Publié : contrôle automatique OK
-    EnContrôle --> Refusé : règle bloquante (RG-07)
-    EnContrôle --> RevueManuelle : prix > plafond (RG-08)
+    EnContrôle --> Refusé : coordonnée en clair (RG-07)
+    EnContrôle --> RevueManuelle : coordonnée masquée (RG-07) ou prix > plafond (RG-08)
     RevueManuelle --> Publié : validation admin (hors POC)
     RevueManuelle --> Refusé : refus admin (hors POC)
     Publié --> Publié : changement de prix (RG-11)
@@ -199,6 +199,18 @@ Fonctionnalité: Contrôle automatique des articles
       | "contact: jean@mail.fr"     |
       | "appelez le 06 12 34 56 78" |
       | "voir sur www.autre-site.fr" |
+
+  # Ajouté après l'audit de sécurité (docs/08, constat A-02)
+  Plan du scénario: Un article contenant des coordonnées masquées part en revue manuelle
+    Quand un vendeur soumet un article dont la description contient <coordonnée masquée>
+    Alors l'article a le statut "En revue manuelle"
+    Et il n'apparaît pas dans le catalogue public
+
+    Exemples:
+      | coordonnée masquée                       |
+      | "écrivez à jean arobase gmail point com" |
+      | "appelez le 0 6 1 2 3 4 5 6 7 8"         |
+      | "retrouvez-moi sur insta : @jean_collec" |
 
   Scénario: Un prix au-dessus du plafond de la catégorie déclenche une revue manuelle
     Étant donné la catégorie "Posters" avec un prix plafond de 2 000 €
@@ -370,10 +382,10 @@ Paiement et commandes (le calcul de la commission est implémenté, l'encaisseme
 |---|---|---|---|
 | US-01 | RG-12 | [`US01_ConsulterCatalogue.feature`](../tests/Collector.AcceptanceTests/Features/US01_ConsulterCatalogue.feature) (4 scénarios) | — |
 | US-02 | RG-01 à RG-06, RG-09 | [`US02_MettreEnVente.feature`](../tests/Collector.AcceptanceTests/Features/US02_MettreEnVente.feature) (10) | `CreateItemValidatorTests`, `CommissionTests` |
-| US-03 | RG-07, RG-08 | [`US03_ControleAutomatique.feature`](../tests/Collector.AcceptanceTests/Features/US03_ControleAutomatique.feature) (5) | `ContactInfoDetectorTests`, `ItemTests` |
+| US-03 | RG-07, RG-08 | [`US03_ControleAutomatique.feature`](../tests/Collector.AcceptanceTests/Features/US03_ControleAutomatique.feature) (8) | `ContactInfoDetectorTests`, `ItemTests` |
 | US-04 | RG-03, RG-08, RG-10, RG-11 | [`US04_ModifierPrix.feature`](../tests/Collector.AcceptanceTests/Features/US04_ModifierPrix.feature) (5) | `ItemTests` (transitions, historique, événement) |
 | US-05 | — | [`US05_SuivreArticle.feature`](../tests/Collector.AcceptanceTests/Features/US05_SuivreArticle.feature) (4) | `SubscriptionsApiTests` (intégration : idempotence, limite, rôles) |
 | US-06 | RG-11 | [`US06_NotificationPrix.feature`](../tests/Collector.AcceptanceTests/Features/US06_NotificationPrix.feature) (3) | `PriceChangedConsumerTests` (intégration : idempotence, *dead-letter*, compatibilité de schéma) |
 | US-07 | RG-11 | [`US07_TransmissionAntiFraude.feature`](../tests/Collector.AcceptanceTests/Features/US07_TransmissionAntiFraude.feature) (2) | `OutboxPublishingTests` (intégration : publication, broker indisponible, droits AMQP) |
 
-Les tests d'acceptation sont exécutés de bout en bout contre les deux services, PostgreSQL et RabbitMQ réels : **33 scénarios** au total.
+Les tests d'acceptation sont exécutés de bout en bout contre les deux services, PostgreSQL et RabbitMQ réels : **36 scénarios** au total (33 au départ, plus 3 issus de l'audit de sécurité).

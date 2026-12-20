@@ -16,6 +16,15 @@ metadata:
     pod-security.kubernetes.io/enforce: restricted
     pod-security.kubernetes.io/enforce-version: latest
 ---
+# Stockage objet des sauvegardes PostgreSQL (R-04, docs/08) : séparé des données qu'il protège
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: backup
+  labels:
+    pod-security.kubernetes.io/enforce: restricted
+    pod-security.kubernetes.io/enforce-version: latest
+---
 # Pods gérés par les opérateurs (CloudNativePG, RabbitMQ) : niveau "baseline" contrôlé, "restricted" signalé
 apiVersion: v1
 kind: Namespace

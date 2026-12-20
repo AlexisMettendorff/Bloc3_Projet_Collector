@@ -35,7 +35,8 @@ chargée depuis [`deploy/rabbitmq/definitions.json`](deploy/rabbitmq/definitions
 Après une mise à jour du dépôt qui modifie l'initialisation des bases, recréer le volume :
 `docker compose -f deploy/local/compose.yaml down -v`.
 
-Obtenir un jeton (client de démonstration `collector-cli`, à désactiver en production) :
+Obtenir un jeton (client et comptes de démonstration, **uniquement en local** : ils sont retirés du realm déployé
+dans le cluster, voir [docs/08](docs/08-audit-securite-remediation.md)) :
 
 ```bash
 curl -s -d grant_type=password -d client_id=collector-cli -d username=alice -d password=alice-dev-password \

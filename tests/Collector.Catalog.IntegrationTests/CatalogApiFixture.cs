@@ -1,4 +1,4 @@
-﻿using Collector.Testing;
+using Collector.Testing;
 
 namespace Collector.Catalog.IntegrationTests;
 
