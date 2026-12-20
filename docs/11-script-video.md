@@ -1,0 +1,251 @@
+# Script de la vidéo de démonstration
+
+> Durée cible : **10 min 30**. Version courte (≈ 6 min) : garder seulement les scènes marquées ★.
+> Les phrases entre guillemets sont à dire ; le reste décrit l'écran et les actions.
+> Lecture conseillée : dire les phrases avec ses mots, sans les réciter mot à mot.
+
+## Avant d'enregistrer
+
+**La veille**
+1. Démarrer le cluster : `minikube start -p collector-sandbox`, puis attendre que tous les pods soient prêts
+   (`kubectl get pods -A`).
+2. Lancer une fois `deploy/audit/smoke-test.sh` et `deploy/audit/run-probes.sh` : les deux doivent finir sans écart.
+   Ce premier passage « chauffe » aussi les connexions (la première requête prend environ 1 s).
+3. Vérifier que **le dernier run de la CI sur `main` est vert** (la scène 10 le montre).
+4. Répéter la vidéo une fois à blanc, chronomètre en main.
+
+**Juste avant**
+- Fermer toutes les applications inutiles : l'hôte sature sous 2 Go de mémoire libre (incidents D14, D20).
+- OBS Studio : 1920×1080, 30 i/s, **encodeur NVIDIA NVENC** (pour ne pas prendre de CPU au cluster), micro testé.
+- Terminal : police 18 à 20 pt, fond sombre, fenêtre plein écran. Deux onglets : **T1** (bash, Git Bash) et
+  **T2** (PowerShell).
+- Navigateur, un onglet par écran, déjà ouverts et zoomés à 125 % :
+  1. dépôt GitHub, `docs/04-exigences-backlog.md` ;
+  2. `docs/05-architecture.md`, à la § 5.3 (le schéma s'affiche sur GitHub) ;
+  3. Jaeger : http://localhost:16686 ;
+  4. Grafana : http://localhost:3000, tableau de bord « Collector.shop – vue d'ensemble » ;
+  5. GitHub, onglet *Actions*, dernier run vert sur `main` ;
+  6. `docs/08-audit-securite-remediation.md`, à la § 8.8.
+- Port-forwards ouverts dans un troisième terminal, hors champ :
+  ```powershell
+  kubectl port-forward -n observability svc/grafana 3000:80
+  kubectl port-forward -n observability svc/jaeger 16686:16686
+  ```
+- Notifications Windows désactivées (mode Ne pas déranger).
+
+**Au montage** : couper les attentes des scripts (sondes, montée de l'HPA) et ajouter si besoin un carton
+« 3 minutes plus tard ».
+
+## Minutage
+
+| # | Temps | Scène | Écran |
+|---|---|---|---|
+| 1 ★ | 0:00 – 0:40 | Introduction | GitHub, README du dépôt |
+| 2 ★ | 0:40 – 1:30 | La fonctionnalité réalisée | `docs/04`, user stories |
+| 3 | 1:30 – 2:30 | Architecture | `docs/05`, schéma § 5.3 |
+| 4 ★ | 2:30 – 3:00 | Le cluster | T1 : `kubectl get pods -A` |
+| 5 ★ | 3:00 – 3:30 | Lancement du test de charge | T2 : `run-load-test.ps1` |
+| 6 ★ | 3:30 – 4:40 | Parcours métier de bout en bout | T1 : `smoke-test.sh` |
+| 7 | 4:40 – 5:30 | Trace distribuée | Jaeger |
+| 8 | 5:30 – 6:10 | Règle anti-contournement RG-07 | T1 : `dotnet test` |
+| 9 ★ | 6:10 – 7:10 | Sondes de sécurité | T1 : `run-probes.sh` |
+| 10 ★ | 7:10 – 8:30 | Montée en charge | T2, puis Grafana |
+| 11 | 8:30 – 9:20 | Chaîne CI/CD | GitHub Actions |
+| 12 | 9:20 – 10:00 | Audit et remédiation | `docs/08`, § 8.8 |
+| 13 ★ | 10:00 – 10:30 | Conclusion | README ou `docs/README.md` |
+
+La scène 5 lance la charge **avant** les scènes 6 à 9 : le test dure environ 5 minutes et arrive à son palier
+pendant la scène 10.
+
+---
+
+## 1 ★ Introduction (0:00 – 0:40)
+
+**Écran** : page d'accueil du dépôt GitHub (README).
+
+> « Bonjour. Je présente le prototype de Collector.shop, une place de marché d'objets de collection entre
+> particuliers. Le site se rémunère par une commission de 5 % sur chaque vente.
+> En tant que lead developer, j'ai mis en place le processus de développement, réalisé un premier service
+> déployé sur Kubernetes, puis audité sa sécurité.
+> Dans cette vidéo, je montre le prototype qui fonctionne, de la mise en vente d'un article jusqu'à la
+> notification de l'acheteur, puis la façon dont sa qualité et sa sécurité sont vérifiées. »
+
+## 2 ★ La fonctionnalité réalisée (0:40 – 1:30)
+
+**Écran** : `docs/04-exigences-backlog.md`, faire défiler jusqu'aux user stories US-01 à US-07.
+
+> « La fonctionnalité choisie, c'est la mise en vente d'un article et le suivi de son prix.
+> Un vendeur publie un article. Un acheteur peut le suivre. Quand le vendeur baisse le prix, l'acheteur est
+> prévenu.
+> Elle couvre sept user stories, chacune avec ses critères d'acceptation écrits en Gherkin : il y en a 36,
+> tous automatisés.
+> Une règle métier compte particulièrement : la règle RG-07. Une annonce ne doit pas contenir de téléphone ni
+> d'email. Sinon, vendeur et acheteur concluent la vente hors du site, et la commission disparaît. »
+
+## 3 Architecture (1:30 – 2:30)
+
+**Écran** : `docs/05-architecture.md`, schéma de la § 5.3. Suivre avec la souris le chemin client → Traefik →
+catalog-api → PostgreSQL et RabbitMQ → notifications-api.
+
+> « Voici l'architecture du prototype, telle qu'elle tourne sur le cluster.
+> Les requêtes entrent par Traefik, en HTTPS. Deux services en .NET 10 : Catalog, pour les articles et les
+> prix, et Notifications.
+> Quand un prix change, Catalog enregistre le prix et l'événement dans la même transaction PostgreSQL : c'est
+> le pattern outbox. L'événement est ensuite publié sur RabbitMQ, et Notifications le consomme. Aucun
+> événement ne peut donc être perdu, même si RabbitMQ est en panne.
+> Keycloak gère l'identité, avec OpenID Connect. Chaque service vérifie lui-même le jeton.
+> Tous les flux internes sont chiffrés et vérifiés, chaque flux réseau est ouvert explicitement, et tout le
+> reste est refusé. »
+
+## 4 ★ Le cluster (2:30 – 3:00)
+
+**Écran** : T1.
+
+```bash
+kubectl get pods -A
+```
+
+> « Le tout est déployé sur Minikube par un seul script, idempotent.
+> On retrouve un namespace par rôle : les API dans collector, Keycloak dans identity, PostgreSQL dans data,
+> RabbitMQ et ses trois nœuds dans messaging, les sauvegardes dans backup, et l'observabilité. Tous les pods
+> sont prêts. »
+
+## 5 ★ Lancement du test de charge (3:00 – 3:30)
+
+**Écran** : T2.
+
+```powershell
+./load-tests/run-load-test.ps1 -PeakRate 150
+```
+
+> « Je lance tout de suite un test de charge avec k6, à l'intérieur du cluster. Il simule la navigation dans
+> le catalogue et monte jusqu'à 150 itérations par seconde. On regardera le résultat dans quelques minutes.
+> Pour l'instant, le service tourne sur deux réplicas. »
+
+## 6 ★ Parcours métier de bout en bout (3:30 – 4:40)
+
+**Écran** : T1.
+
+```bash
+deploy/audit/smoke-test.sh
+```
+
+Pendant l'exécution, montrer chaque ligne `OK` à la souris.
+
+> « Ce script rejoue le parcours complet, sur le cluster, comme le ferait le front.
+> Il crée un vendeur et un acheteur temporaires, qui se connectent par Authorization Code avec PKCE.
+> Le vendeur publie un article. L'acheteur le suit. Le vendeur baisse le prix.
+> Et la notification arrive chez l'acheteur : la requête est passée par Catalog, PostgreSQL, l'outbox,
+> RabbitMQ, puis Notifications.
+> Les comptes de test sont supprimés à la fin. Parcours validé. »
+
+## 7 Trace distribuée (4:40 – 5:30)
+
+**Écran** : Jaeger. Service `catalog-api`, opération `PATCH /api/items/{id}/price`, *Find Traces*, ouvrir la
+trace la plus récente.
+
+> « Les deux services sont instrumentés avec OpenTelemetry.
+> Voici la trace du changement de prix que l'on vient de faire. Elle commence par la requête HTTP, passe par
+> la transaction PostgreSQL, puis par la publication de l'outbox, et se termine dans le service
+> Notifications.
+> Le contexte de trace est enregistré dans l'outbox, puis transmis dans le message RabbitMQ. Même si la
+> publication est asynchrone, on garde une seule trace de bout en bout. C'est précieux pour diagnostiquer un
+> incident en production. »
+
+## 8 Règle anti-contournement RG-07 (5:30 – 6:10)
+
+**Écran** : T1.
+
+```bash
+dotnet test tests/Collector.Catalog.UnitTests --filter "FullyQualifiedName~ContactInfoDetector"
+```
+
+> « Revenons à la règle RG-07. Lors de l'audit, j'ai écrit un corpus de douze tentatives de contournement :
+> "arobase", "point com", chiffres espacés, numéro en toutes lettres…
+> Au départ, onze sur douze passaient. Après correction, le détecteur les arrête toutes, sans bloquer les
+> descriptions ordinaires comme un ISBN ou une date. Une coordonnée masquée envoie l'annonce en revue
+> manuelle plutôt que de la refuser, pour limiter l'effet d'un faux positif. »
+
+## 9 ★ Sondes de sécurité (6:10 – 7:10)
+
+**Écran** : T1.
+
+```bash
+deploy/audit/run-probes.sh
+```
+
+Au montage, couper l'attente de la rafale. Finir sur la dernière ligne (0 écart).
+
+> « Ce script audite la sécurité du cluster déployé. Il joue deux rôles.
+> D'abord, celui d'un attaquant externe, qui passe par Traefik : rien d'interne n'est exposé, les anciennes
+> versions de TLS sont refusées, et une rafale de requêtes est limitée.
+> Ensuite, celui d'un conteneur compromis dans le namespace des API. Il n'atteint ni la base, ni le broker,
+> ni Internet. Les flux en clair sont fermés. Et les secrets sont chiffrés dans etcd.
+> Vingt-huit contrôles, zéro écart. Lors de l'audit initial, on en comptait sept. Le script renvoie une erreur
+> au premier écart : il sert de test de non-régression. »
+
+## 10 ★ Montée en charge (7:10 – 8:30)
+
+**Écran** : T2 d'abord (lignes de suivi de l'HPA), puis Grafana, rangées *API* et *Élasticité*.
+
+> « Revenons au test de charge. Il est maintenant à son palier de 150 itérations par seconde.
+> L'autoscaler a ajouté des réplicas : on est passé de deux à cinq, le maximum configuré.
+> Dans Grafana, la latence au 95e centile reste de quelques millisecondes, très loin de l'objectif de 300, et
+> aucune requête n'a échoué pendant l'ajout des pods.
+> Lors des mesures, j'ai obtenu un p95 de 3,7 millisecondes en lecture. Avec 20 % d'écritures authentifiées,
+> le p95 en écriture est de 9 à 12 millisecondes, pour un objectif de 500.
+> Ce test fait aussi apparaître un axe d'amélioration : la requête CPU des pods est sous-dimensionnée, et
+> l'autoscaler ajoute des pods plus tôt que nécessaire. »
+
+Si le test n'a pas encore fini : laisser T2 visible jusqu'au rapport k6 (seuils tenus), ou couper au montage.
+
+## 11 Chaîne CI/CD (8:30 – 9:20)
+
+**Écran** : GitHub, onglet *Actions*, dernier run vert sur `main` ; ouvrir le graphe des jobs. Puis l'onglet
+*Security* si le temps le permet.
+
+> « À chaque push et à chaque pull request, la chaîne d'intégration GitHub Actions s'exécute.
+> Elle cherche les secrets dans tout l'historique, compile avec les avertissements traités comme des erreurs,
+> lance les 200 tests et exige 80 % de couverture : on est à 92 %.
+> Elle analyse le code avec CodeQL, scanne les images et les manifests avec Trivy, et lance OWASP ZAP contre
+> les deux API, authentifié, sur un environnement éphémère.
+> Sur la branche principale, les images sont publiées puis signées avec cosign, sans clé.
+> Tous les constats arrivent dans l'onglet Security du dépôt. »
+
+## 12 Audit et remédiation (9:20 – 10:00)
+
+**Écran** : `docs/08-audit-securite-remediation.md`, tableau de la § 8.8.
+
+> « L'audit a relevé treize constats, dont deux critiques. Les outils automatiques n'en avaient vu aucun : des
+> comptes de démonstration dans le realm déployé, et le contournement de la règle RG-07.
+> Le plan de remédiation les classe par criticité, en trois horizons. Tous ont été traités : zéro écart,
+> restauration de sauvegarde testée, alertes déclenchées lors d'une attaque rejouée.
+> Reste un regard extérieur : le cahier des charges du test d'intrusion est prêt. »
+
+## 13 ★ Conclusion (10:00 – 10:30)
+
+**Écran** : `docs/README.md` (tableau des livrables).
+
+> « Pour conclure : le prototype fonctionne de bout en bout, il est mesuré par quatre indicateurs de qualité,
+> et sa sécurité est vérifiée à chaque déploiement.
+> Les limites sont connues : un cluster d'un seul nœud, et une charge maximale bornée par mon poste. La
+> prochaine étape est un environnement de recette, pour la charge de référence et le test d'intrusion.
+> Toute la documentation est dans le dossier docs du dépôt. Merci de votre attention. »
+
+---
+
+## Version courte (≈ 6 min)
+
+Scènes 1, 2, 4, 5, 6, 9, 10 et 13. Dans la scène 6, ajouter une phrase pour remplacer l'architecture :
+
+> « Derrière ce parcours : Traefik en entrée, deux services .NET, PostgreSQL, RabbitMQ avec une outbox pour ne
+> perdre aucun événement, et Keycloak pour l'identité. »
+
+## Si quelque chose casse pendant l'enregistrement
+
+| Problème | Que faire |
+|---|---|
+| Une ligne `ÉCHEC` ou `ÉCART` | Arrêter l'enregistrement, relancer le script hors caméra pour comprendre, reprendre la scène |
+| Nœud `NotReady`, pods qui redémarrent | Fermer OBS et les autres applications, attendre le retour des pods, ne pas relancer la charge tout de suite |
+| Jaeger ne trouve pas la trace | Élargir *Lookback* à 15 min, ou chercher sur le service `notifications-api` |
+| Test de charge lent à monter | Enregistrer la scène 10 séparément, plus tard, et la placer au montage |
