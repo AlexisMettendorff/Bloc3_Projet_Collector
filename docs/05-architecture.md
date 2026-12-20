@@ -69,7 +69,9 @@ Dans le POC, seuls **Catalog**, **Notifications**, **RabbitMQ**, **Keycloak** et
 ## 5.3 Architecture technique du POC sur Kubernetes
 
 Topologie relevée sur le cluster le 20/12/2026 (images `0.2.6`). Toutes les flèches pleines sont chiffrées en TLS
-et vérifiées par l'AC interne, sauf Ingress → API (HTTP dans le cluster, voir plus bas). Chaque flux est ouvert
+et vérifiées par l'AC interne, sauf Ingress → API (HTTP dans le cluster, voir plus bas). Les flèches en pointillés
+(télémétrie OTLP, pilotage par cert-manager et les opérateurs) ne transportent pas de données métier ; la télémétrie
+est encore en clair (constat A-14). Chaque flux est ouvert
 explicitement par une NetworkPolicy ; tout le reste est refusé, en entrée comme en sortie.
 
 ```mermaid
@@ -151,8 +153,13 @@ flowchart TB
 | Conteneurs | Surface d'attaque minimale, provenance contrôlée | Images .NET *chiseled* (sans shell ni gestionnaire de paquets), Pod Security Admission `restricted` (non-root, `readOnlyRootFilesystem`, capabilities supprimées), *requests/limits* ; **politique d'admission** : seules les images du projet sont acceptées ; images signées par cosign dans la CI |
 | Données → sauvegarde | Récupération après suppression, corruption ou rançongiciel | Archivage continu des WAL et sauvegarde quotidienne vers un stockage S3 isolé (namespace `backup`), restauration testée (RPO 0 s, RTO 90 s) |
 
-Seul le trafic entre l'Ingress et les API reste en HTTP dans le cluster : il ne transporte que des requêtes déjà
-authentifiées par jeton, et seul Traefik peut joindre les API (NetworkPolicy). Le **mTLS** généralisé (maillage de
+Deux flux restent en clair dans le cluster :
+- **Ingress → API** (HTTP) : il ne transporte que des requêtes déjà authentifiées par jeton, et seul Traefik peut
+  joindre les API (NetworkPolicy) ;
+- **API → OTel Collector** (OTLP) : traces et métriques, sans données personnelles ni jetons. Relevé par SonarQube
+  Cloud après l'audit (A-14), il sera chiffré au sprint suivant (R-14, [08](08-audit-securite-remediation.md#action-ajoutée-après-laudit)).
+
+Le **mTLS** généralisé (maillage de
 services) est l'étape suivante du plan de remédiation ([08 § 8.6](08-audit-securite-remediation.md), R-06).
 
 ## 5.4 Choix techniques

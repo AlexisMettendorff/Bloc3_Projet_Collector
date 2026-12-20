@@ -8,7 +8,7 @@
 
 Collector.shop est une place de marché d'objets de collection entre particuliers. Le site se rémunère par une
 commission de 5 % sur chaque vente. Avant l'ouverture au public, l'équipe a mené son propre audit de sécurité :
-13 constats, dont 2 critiques, tous traités ([08](08-audit-securite-remediation.md)). Cet audit a été réalisé par
+13 constats, dont 2 critiques, tous traités ; un 14e, moyen, relevé depuis par l'analyse statique, est planifié ([08](08-audit-securite-remediation.md)). Cet audit a été réalisé par
 les personnes qui ont construit le système, il a donc leurs angles morts. Les deux constats critiques en sont
 l'illustration : aucun outil automatique ne les avait vus.
 

@@ -1,6 +1,6 @@
 # Script de la vidéo de démonstration
 
-> Durée cible : **10 min 30**. Version courte (≈ 6 min) : garder seulement les scènes marquées ★.
+> Durée cible : **11 min 30**. Version courte (≈ 7 min) : garder seulement les scènes marquées ★.
 > Les phrases entre guillemets sont à dire ; le reste décrit l'écran et les actions.
 > Lecture conseillée : dire les phrases avec ses mots, sans les réciter mot à mot.
 
@@ -11,7 +11,10 @@
    (`kubectl get pods -A`).
 2. Lancer une fois `deploy/audit/smoke-test.sh` et `deploy/audit/run-probes.sh` : les deux doivent finir sans écart.
    Ce premier passage « chauffe » aussi les connexions (la première requête prend environ 1 s).
-3. Vérifier que **le dernier run de la CI sur `main` est vert** (la scène 10 le montre).
+3. Vérifier que **le dernier run de la CI sur `main` est vert** (scène 11) et que la page SonarQube Cloud montre
+   l'analyse de ce run (scène 12). Le constat OTLP (A-14) doit y être marqué *Accepted*, avec un commentaire qui
+   renvoie à R-14. Relever les chiffres affichés (notes, couverture) et adapter les phrases de la scène 12 s'ils
+   diffèrent de ceux du script.
 4. Répéter la vidéo une fois à blanc, chronomètre en main.
 
 **Juste avant**
@@ -25,7 +28,8 @@
   3. Jaeger : http://localhost:16686 ;
   4. Grafana : http://localhost:3000, tableau de bord « Collector.shop – vue d'ensemble » ;
   5. GitHub, onglet *Actions*, dernier run vert sur `main` ;
-  6. `docs/08-audit-securite-remediation.md`, à la § 8.8.
+  6. SonarQube Cloud, page *Summary* du projet `Bloc3_Projet_Collector`, branche `main` ;
+  7. `docs/08-audit-securite-remediation.md`, à la § 8.8.
 - Port-forwards ouverts dans un troisième terminal, hors champ :
   ```powershell
   kubectl port-forward -n observability svc/grafana 3000:80
@@ -50,9 +54,10 @@
 | 8 | 5:30 – 6:10 | Règle anti-contournement RG-07 | T1 : `dotnet test` |
 | 9 ★ | 6:10 – 7:10 | Sondes de sécurité | T1 : `run-probes.sh` |
 | 10 ★ | 7:10 – 8:30 | Montée en charge | T2, puis Grafana |
-| 11 | 8:30 – 9:20 | Chaîne CI/CD | GitHub Actions |
-| 12 | 9:20 – 10:00 | Audit et remédiation | `docs/08`, § 8.8 |
-| 13 ★ | 10:00 – 10:30 | Conclusion | README ou `docs/README.md` |
+| 11 | 8:30 – 9:10 | Chaîne CI/CD | GitHub Actions |
+| 12 ★ | 9:10 – 10:20 | Qualité du code : SonarQube Cloud | SonarQube Cloud |
+| 13 | 10:20 – 11:00 | Audit et remédiation | `docs/08`, § 8.8 |
+| 14 ★ | 11:00 – 11:30 | Conclusion | README ou `docs/README.md` |
 
 La scène 5 lance la charge **avant** les scènes 6 à 9 : le test dure environ 5 minutes et arrive à son palier
 pendant la scène 10.
@@ -199,7 +204,7 @@ Au montage, couper l'attente de la rafale. Finir sur la dernière ligne (0 écar
 
 Si le test n'a pas encore fini : laisser T2 visible jusqu'au rapport k6 (seuils tenus), ou couper au montage.
 
-## 11 Chaîne CI/CD (8:30 – 9:20)
+## 11 Chaîne CI/CD (8:30 – 9:10)
 
 **Écran** : GitHub, onglet *Actions*, dernier run vert sur `main` ; ouvrir le graphe des jobs. Puis l'onglet
 *Security* si le temps le permet.
@@ -212,7 +217,32 @@ Si le test n'a pas encore fini : laisser T2 visible jusqu'au rapport k6 (seuils 
 > Sur la branche principale, les images sont publiées puis signées avec cosign, sans clé.
 > Tous les constats arrivent dans l'onglet Security du dépôt. »
 
-## 12 Audit et remédiation (9:20 – 10:00)
+## 12 ★ Qualité du code : SonarQube Cloud (9:10 – 10:20)
+
+**Écran** : SonarQube Cloud, page *Summary* du projet, branche `main`. Montrer dans l'ordre :
+1. le bandeau **Quality gate : Passed** ;
+2. les trois notes **Security**, **Reliability**, **Maintainability** ;
+3. **Coverage** et **Duplications** ;
+4. *Issues*, filtre *Accepted* : le constat OTLP et son commentaire.
+
+> « Pour la qualité du code, j'utilise SonarQube Cloud. L'analyse est lancée par la CI à chaque push, avec les
+> résultats des tests et la couverture. Elle a deux rôles.
+> Le premier : mesurer la dette technique, mon deuxième indicateur. La maintenabilité et la fiabilité sont notées
+> A, avec un ratio de dette d'environ 0,1 %, et une duplication sous 1 %.
+> Le second : bloquer. La quality gate porte sur le code nouveau : au moins 80 % de couverture, note A, aucune
+> vulnérabilité. Si elle échoue, la CI échoue, et le code n'est pas livrable.
+> Sa première analyse a été instructive. La couverture affichée était de 78 % : un script de déploiement
+> PowerShell était compté comme du code applicatif. Une fois exclu, on retrouve plus de 90 %.
+> Elle a aussi relevé huit constats de sécurité. Sept portaient sur l'outillage de test : je les ai exclus un par
+> un, avec leur justification dans un fichier versionné. Le huitième était réel : la télémétrie OpenTelemetry
+> part en clair des API. Ni l'audit ni Trivy ne l'avaient vu.
+> Je l'ai ajouté au plan de remédiation, avec la même cotation que les autres : moyen. Il est accepté ici
+> jusqu'à sa correction, prévue au prochain sprint, pour rester visible. »
+
+Point d'oral : un constat de l'outillage peut être exclu dans le dépôt, un constat du code livré jamais. On le
+corrige, ou on l'accepte dans SonarQube avec un renvoi au plan.
+
+## 13 Audit et remédiation (10:20 – 11:00)
 
 **Écran** : `docs/08-audit-securite-remediation.md`, tableau de la § 8.8.
 
@@ -220,9 +250,10 @@ Si le test n'a pas encore fini : laisser T2 visible jusqu'au rapport k6 (seuils 
 > comptes de démonstration dans le realm déployé, et le contournement de la règle RG-07.
 > Le plan de remédiation les classe par criticité, en trois horizons. Tous ont été traités : zéro écart,
 > restauration de sauvegarde testée, alertes déclenchées lors d'une attaque rejouée.
+> Le quatorzième, celui de SonarQube, est planifié au prochain sprint.
 > Reste un regard extérieur : le cahier des charges du test d'intrusion est prêt. »
 
-## 13 ★ Conclusion (10:00 – 10:30)
+## 14 ★ Conclusion (11:00 – 11:30)
 
 **Écran** : `docs/README.md` (tableau des livrables).
 
@@ -234,9 +265,10 @@ Si le test n'a pas encore fini : laisser T2 visible jusqu'au rapport k6 (seuils 
 
 ---
 
-## Version courte (≈ 6 min)
+## Version courte (≈ 7 min)
 
-Scènes 1, 2, 4, 5, 6, 9, 10 et 13. Dans la scène 6, ajouter une phrase pour remplacer l'architecture :
+Scènes 1, 2, 4, 5, 6, 9, 10, 12 et 14. Dans la scène 12, garder seulement la quality gate, les notes et le
+constat réel (environ 40 s). Dans la scène 6, ajouter une phrase pour remplacer l'architecture :
 
 > « Derrière ce parcours : Traefik en entrée, deux services .NET, PostgreSQL, RabbitMQ avec une outbox pour ne
 > perdre aucun événement, et Keycloak pour l'identité. »

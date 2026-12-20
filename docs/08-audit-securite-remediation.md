@@ -136,6 +136,15 @@ Le risque métier le plus probable n'est pas technique. C'est le contournement d
 |---|---|---|---|
 | A-13 | Secrets Kubernetes non chiffrés au repos dans etcd et injectés en variables d'environnement | Pas d'option `encryption-provider-config` sur l'API server | 1 × 3 = 3 |
 
+### Constat ajouté après l'audit
+
+| ID | Constat | Preuve | OWASP | V × I |
+|---|---|---|---|---|
+| A-14 | **Télémétrie en clair** : les API envoient leurs traces et métriques à l'OTel Collector en OTLP sans TLS (`http://otel-collector.observability.svc:4317`). Les traces ne contiennent ni données personnelles ni jetons (vérifié à l'audit), mais elles décrivent le fonctionnement interne (routes, requêtes SQL sans leurs valeurs), et un pod placé sur le chemin pourrait injecter de fausses traces ou métriques, donc fausser les alertes | Relevé le 20/12/2026 par **SonarQube Cloud** (règle S5332) dans [`30-catalog.yaml`](../deploy/k8s/apps/30-catalog.yaml) et [`31-notifications.yaml`](../deploy/k8s/apps/31-notifications.yaml), à sa première analyse dans la CI. L'audit ne l'avait pas vu : il ne comptait que les flux de données métier | A02, A04 | 2 × 2 = **4** (moyen) |
+
+C'est l'illustration de la règle du § 8.8 : un constat nouveau, remonté par la CI, entre dans le plan avec la même
+cotation. Il est traité par l'action R-14.
+
 ### Contrôles vérifiés conformes
 
 Ces contrôles forment les **bonnes pratiques de sécurité intégrées au POC**. Le script les revérifie à chaque passage.
@@ -194,6 +203,16 @@ Ces contrôles forment les **bonnes pratiques de sécurité intégrées au POC**
 |---|---|---|---|
 | **R-12** Secrets | A-13 | Chiffrement d'etcd (natif chez les fournisseurs Kubernetes managés) ; coffre-fort de secrets avec External Secrets Operator ; secrets montés en fichiers plutôt qu'en variables d'environnement | DevOps |
 | **R-13** Vérification indépendante | Toutes | Test d'intrusion externe avant l'ouverture au public (prestation prévue en [03 § 3.1](03-competences-formation.md)) ; `run-probes.sh` exécuté chaque nuit sur l'environnement de recette ; revue trimestrielle de ce document par le security champion | Lead dev, security champion |
+
+### Action ajoutée après l'audit
+
+| Action | Constat | Mesures | Responsable | Effort | Preuve de clôture | Échéance |
+|---|---|---|---|---|---|---|
+| **R-14** Chiffrer la télémétrie | A-14 | Certificat cert-manager pour l'OTel Collector, récepteur OTLP en TLS ; exportateur des API en `https://`, avec l'AC interne ; NetworkPolicy limitée au port TLS. Alternative : maillage de services (option de R-06) | DevOps (lead dev en attendant) | 0,5 j | Sonde : OTLP en clair refusé depuis une API ; traces toujours reçues dans Jaeger ; S5332 clos dans SonarQube Cloud | Sprint 1 (janvier 2027) |
+
+Le constat est accepté dans SonarQube Cloud jusqu'à cette échéance, avec un renvoi vers R-14 : il reste visible
+dans le tableau de bord. La correction n'a pas été faite immédiatement : elle touche à l'observabilité de tout le
+cluster, et sa criticité (moyenne) ne justifiait pas ce risque juste avant la démonstration.
 
 ### Calendrier
 
@@ -308,10 +327,10 @@ rotation aurait semblé réussir et la panne serait apparue plus tard, à la pre
 | Indicateur | Audit (19/12/2026) | Après l'horizon 1 (19/12/2026) | Après l'horizon 2 (20/12/2026) | Après l'horizon 3 (20/12/2026) | Cible avant mise en production |
 |---|---|---|---|---|---|
 | Écarts relevés par `run-probes.sh` | **7 / 21** | **4 / 22** (A-05 ×2, A-06, A-12 : horizon 2) | **0 / 26** | **0 / 28** | 0 |
-| Constats ouverts : critiques et élevés / moyens / faibles | **4** / 8 / 1 | **0** / 8 / 1 | **0** / 0 / 1 | **0 / 0 / 0** (A-13 clos, part Keycloak acceptée en risque résiduel) | 0 critique ni élevé |
+| Constats ouverts : critiques et élevés / moyens / faibles | **4** / 8 / 1 | **0** / 8 / 1 | **0** / 0 / 1 | **0 / 0 / 0** (A-13 clos, part Keycloak acceptée en risque résiduel) ; puis **0 / 1 / 0** avec A-14, relevé par SonarQube Cloud (R-14 planifiée) | 0 critique ni élevé |
 | Contournements RG-07 détectés (corpus) | **1 / 12** | **12 / 12**, 0 faux positif sur 13 textes ordinaires | **12 / 12**, 0 faux positif | **12 / 12**, 0 faux positif | 12 / 12, sans faux positif |
 | Restauration de sauvegarde testée | Jamais | **RPO 11 s, RTO 47 s** | **RPO 0 s, RTO 90 s** (TLS de bout en bout) | Inchangé | Mensuelle, RPO < 5 min, RTO < 1 h |
-| Flux internes chiffrés et vérifiés | 0 / 4 | 1 / 4 (stockage de sauvegarde) | **4 / 4** (PostgreSQL, AMQP, Keycloak, sauvegarde) | 4 / 4 | Tous |
+| Flux internes chiffrés et vérifiés | 0 / 4 | 1 / 4 (stockage de sauvegarde) | **4 / 4** (PostgreSQL, AMQP, Keycloak, sauvegarde) | 4 / 4 ; **4 / 5** en comptant la télémétrie (A-14) | Tous |
 | Alerte sur une attaque rejouée | Aucune | Aucune | **2 alertes** (force brute) | 2 alertes | Reçue par l'équipe sous 5 min |
 | Erreurs pendant la perte d'un pod Keycloak ou RabbitMQ | Non mesuré (1 seul pod de chaque : coupure certaine) | Idem | **0 / 36** | 0 / 36 | 0 |
 | Secrets en clair dans etcd | 74 / 74 (mesuré à l'horizon 3) | Idem | Idem | **0 / 73** | 0 |

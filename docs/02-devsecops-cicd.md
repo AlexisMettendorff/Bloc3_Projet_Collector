@@ -131,7 +131,7 @@ dans le POC ; *Cible* = décrit, non réalisable sans l'environnement correspond
 | 3 | Restore + audit NuGet (directes et transitives) | job `build-test` | CI | PR, push `main` | Oui (CVE) | Log de restore | 3 |
 | 4 | Build Release, analyseurs Roslyn | job `build-test` | CI | PR, push `main` | Oui (warning = erreur) | Binaires | 2 |
 | 5 à 7 | Tests unitaires, d'intégration (Testcontainers), d'acceptation (Reqnroll) | job `build-test` | CI | PR, push `main` | Oui | TRX, couverture Cobertura | 1 |
-| 8 | Porte de couverture ≥ 80 % ; SonarQube Cloud + quality gate | job `build-test` | CI (SonarQube : dès que `SONAR_TOKEN` est défini, § 2.5) | PR, push `main` | Oui | Rapport de couverture, tableau de bord | 1, 2, 3 |
+| 8 | Porte de couverture ≥ 80 % ; SonarQube Cloud + quality gate | job `build-test` | CI | PR, push `main` | Oui | Rapport de couverture, tableau de bord | 1, 2, 3 |
 | 8b | SAST CodeQL (C#, workflows) | job `codeql` | CI | PR, push `main` | Alerte dans *Security* | SARIF | 3 |
 | 9 | Build des 3 images (2 API, Keycloak) | job `images` | CI | PR, push `main` | Oui | Images OCI | — |
 | 10 | Scan Trivy des images (avec VEX pour Keycloak) et des manifests | jobs `images`, `iac` | CI | PR, push `main` | Oui (critique/haute corrigeable) | SARIF, SBOM CycloneDX | 3 |
@@ -282,16 +282,31 @@ Les trois premières PR de Dependabot (20/12/2026) ont été traitées selon cet
 | #2 | `Npgsql.OpenTelemetry` 10.0.4 → **11.0.0** (et `Microsoft.NET.Test.Sdk` 17 → 18) | Verte | **Refusée** : Npgsql 11 accompagne EF Core 11, alors que le fournisseur EF reste en Npgsql 10. Deux versions majeures d'Npgsql mélangées : les tests passent, mais c'est un risque à l'exécution, sans bénéfice |
 | #3 | coverlet 6 → **10**, xunit.runner 3 → **4**, `Microsoft.NET.Test.Sdk` 17 → **18** | Verte | **Reportée** après l'évaluation : outils de test uniquement, mais coverlet 10 change le calcul de la couverture des branches (branches inatteignables exclues). La fusion se fera avec une nouvelle mesure de l'indicateur 1, pour ne pas comparer deux méthodes de calcul |
 
-### Activer SonarQube Cloud (action du propriétaire du dépôt)
+### SonarQube Cloud
 
-L'analyse SonarQube Cloud est déjà écrite dans `ci.yml`, mais elle ne s'exécute que si le dépôt a les identifiants. Sans eux, elle est sautée et signalée, et la porte de couverture locale reste appliquée.
+**Activé le 20/12/2026.** L'analyse est écrite dans `ci.yml` et ne s'exécute que si le dépôt a les identifiants ;
+sans eux, elle est sautée et signalée, et la porte de couverture locale reste appliquée. Procédure suivie :
 1. Sur [sonarcloud.io](https://sonarcloud.io), importer l'organisation GitHub et le dépôt (gratuit pour un dépôt public), puis **désactiver l'analyse automatique**, car l'analyse est faite par la CI.
 2. Dans *Settings → Secrets and variables → Actions* du dépôt :
    - créer le secret `SONAR_TOKEN` ;
    - créer les variables `SONAR_ORGANIZATION` et `SONAR_PROJECT_KEY`.
 3. Rendre les jobs obligatoires dans la protection de la branche `main` (*Require status checks to pass*).
 
-Les mesures de l'indicateur 2 ont été obtenues avec la même configuration sur un serveur SonarQube Community local (`sonarqube:26.12.0-community`).
+Les premières mesures de l'indicateur 2 avaient été faites avec la même configuration sur un serveur SonarQube
+Community local (`sonarqube:26.12.0-community`). La première analyse dans la CI a donné une *quality gate* verte, mais
+deux écarts, corrigés dans [`SonarQube.Analysis.xml`](../SonarQube.Analysis.xml) :
+- **couverture à 78,4 %** au lieu de plus de 90 % : `deploy.ps1` (204 lignes) était compté comme du code à tester ;
+  les scripts de `deploy/` sont désormais exclus de la couverture, comme `load-tests/`. Ils sont vérifiés sur le
+  cluster par `smoke-test.sh` et `run-probes.sh` ;
+- **sécurité notée C, 8 constats** (protocole en clair, générateur aléatoire), examinés un par un :
+  - 7 portent sur l'outillage de test (k6, sondes qui vérifient justement qu'une URL `http://` est refusée, DAST
+    éphémère). Ils sont exclus, règle par règle et dossier par dossier, avec leur justification dans le fichier ;
+  - **1 est réel** : la télémétrie OTLP part en clair des deux API. Il devient le constat A-14 du plan de
+    remédiation ([08](08-audit-securite-remediation.md#constat-ajouté-après-laudit)). Il est accepté dans
+    SonarQube Cloud jusqu'à sa correction (R-14), pour rester visible.
+
+Règle retenue : un constat sur l'outillage de test peut être exclu dans le fichier versionné ; un constat sur le code
+ou les manifests livrés ne l'est jamais. On le corrige, ou on l'accepte dans SonarQube avec un renvoi au plan.
 
 ## 2.6 Conformité de la chaîne au processus décrit
 
@@ -299,7 +314,7 @@ Bilan au 20/12/2026, étape par étape (numéros du § 2.3) :
 
 | Étapes | État | Commentaire |
 |---|---|---|
-| 1 à 13, N, T | **Implémentées** et exécutées sur GitHub Actions | Chaque job est bloquant. Seules exceptions : SonarQube Cloud attend les identifiants du dépôt (§ 2.5), et ses mesures ont été faites avec un serveur local |
+| 1 à 13, N, T | **Implémentées** et exécutées sur GitHub Actions | Chaque job est bloquant, *quality gate* SonarQube Cloud comprise (active depuis le 20/12/2026) |
 | 14, 15, 15b | **Scripts versionnés, lancés à la main** | Le cluster du POC est un Minikube sur le poste du lead dev : un runner hébergé par GitHub ne peut pas l'atteindre. Les scripts font les mêmes vérifications qu'une étape de CI (arrêt au premier écart, code de sortie) |
 | 15 en nocturne | **Prêt, inactif** | Job `recette-probes` de `nightly.yml`, sur un runner auto-hébergé dans la recette ; s'active en définissant `RECETTE_ENABLED`. Aucun kubeconfig n'est stocké dans GitHub |
 | 16 | **Cible** | Production AKS, hors périmètre des consignes |
