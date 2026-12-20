@@ -3,7 +3,7 @@
 #   docker build -f src/Collector.Notifications.Api/Dockerfile -t collector/notifications-api:<version> .
 
 # --- Build : SDK fixé à la version de global.json (build reproductible) ---
-FROM mcr.microsoft.com/dotnet/sdk:10.0.404@sha256:cf3f65c82e25016f002204a1940137934f5a368b4fa7084b6b744b08a4832eff AS build
+FROM mcr.microsoft.com/dotnet/sdk:11.0.101@sha256:2a660309f71c98a08ed4f643fa97af262918c1ceb692121c05b08ad9b5e36e01 AS build
 WORKDIR /src
 COPY global.json Directory.Build.props Directory.Packages.props .editorconfig ./
 COPY src/Collector.Contracts/Collector.Contracts.csproj src/Collector.Contracts/
