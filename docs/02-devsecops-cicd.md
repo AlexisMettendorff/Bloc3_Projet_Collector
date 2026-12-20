@@ -232,7 +232,7 @@ Effectifs relevés par `dotnet test` ; mesures détaillées et historique en [01
 | [`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml) | Scan planifié chaque nuit : dépendances NuGet et images reconstruites sur une base à jour ; sondes et parcours sur la recette (job inactif tant que la variable `RECETTE_ENABLED` n'est pas définie) |
 | [`.github/workflows/security-review.yml`](../.github/workflows/security-review.yml), [`security-review-checklist.md`](../.github/security-review-checklist.md) | Revue de sécurité trimestrielle : une issue par trimestre, avec la liste de contrôle |
 | [`.github/actionlint.yaml`](../.github/actionlint.yaml) | Configuration d'actionlint (vérification des workflows), label du runner de recette |
-| [`.github/dependabot.yml`](../.github/dependabot.yml) | Mises à jour hebdomadaires groupées : NuGet, images de base, actions GitHub |
+| [`.github/dependabot.yml`](../.github/dependabot.yml) | Mises à jour hebdomadaires groupées : NuGet, images de base, actions GitHub ; versions majeures de la plateforme .NET ignorées (politique ci-dessous) |
 | [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) | Hooks du poste développeur : Gitleaks, `dotnet format` |
 | [`SonarQube.Analysis.xml`](../SonarQube.Analysis.xml) | Paramètres d'analyse partagés par la CI et l'analyse locale |
 | [`.trivyignore.yaml`](../.trivyignore.yaml) | Exceptions Trivy, chacune justifiée (jamais pour un constat critique ou haut) |
@@ -264,6 +264,23 @@ Résultats publiés :
 | **CodeQL** ajouté à SonarQube | Gratuit sur un dépôt public. Second moteur de SAST aux règles différentes, qui analyse aussi les workflows (injection de script dans `run:`, droits excessifs). |
 | **DAST sur un environnement Docker Compose** éphémère plutôt que sur un cluster kind | Les images testées sont celles de production, en configuration Production. Déployer opérateurs et charts dans kind demanderait, d'après le déploiement Minikube, environ 10 min et 6 Go de mémoire à chaque exécution. Le déploiement Kubernetes est validé séparément sur Minikube ([07](07-deploiement-montee-en-charge.md)). |
 | Scan ZAP **d'API authentifié** (description OpenAPI + jeton Keycloak réel) plutôt que *baseline* | Un scan *baseline* explore des pages HTML : sur une API JSON, il ne trouve presque aucune route. La description OpenAPI donne toutes les routes et tous les paramètres ; le jeton permet de tester les routes protégées. |
+
+### Politique de mise à jour des dépendances
+
+| Type de mise à jour | Traitement | Raison |
+|---|---|---|
+| Corrective ou mineure (ex. 10.0.4 → 10.0.5) | PR Dependabot, fusionnée dès que la CI est verte | C'est par elles qu'arrivent les correctifs de sécurité : de petites montées fréquentes plutôt qu'une migration risquée (indicateur 3) |
+| Majeure de la plateforme .NET : SDK, runtime, `Microsoft.*`, `System.*`, `Npgsql*` | **Ignorée** par Dependabot | Le projet reste sur **.NET 10 LTS** (support jusqu'en novembre 2028, [05 § 5.4](05-architecture.md#54-choix-techniques)). Une majeure de ces paquets suit une majeure de .NET |
+| Majeure d'un autre outil (tests, actions) | PR Dependabot, **décidée en équipe** | Une CI verte ne suffit pas : il faut lire les notes de version et mesurer l'effet sur les indicateurs |
+| Vulnérabilité connue, quelle que soit la version | Détectée par l'audit NuGet et Trivy (CI et nuit), corrigée selon le MTTR de l'indicateur 3 | Ignorer les majeures n'aveugle pas la détection |
+
+Les trois premières PR de Dependabot (20/12/2026) ont été traitées selon cette politique :
+
+| PR | Mise à jour | CI | Décision |
+|---|---|---|---|
+| #1 | Image `dotnet/sdk` 10.0.404 → **11.0.101** | Rouge | **Refusée** : .NET 11 est une version à support court, écartée en 05 § 5.4 ; le build échoue d'ailleurs, car `global.json` impose le SDK 10. Origine de la règle d'exclusion des majeures |
+| #2 | `Npgsql.OpenTelemetry` 10.0.4 → **11.0.0** (et `Microsoft.NET.Test.Sdk` 17 → 18) | Verte | **Refusée** : Npgsql 11 accompagne EF Core 11, alors que le fournisseur EF reste en Npgsql 10. Deux versions majeures d'Npgsql mélangées : les tests passent, mais c'est un risque à l'exécution, sans bénéfice |
+| #3 | coverlet 6 → **10**, xunit.runner 3 → **4**, `Microsoft.NET.Test.Sdk` 17 → **18** | Verte | **Reportée** après l'évaluation : outils de test uniquement, mais coverlet 10 change le calcul de la couverture des branches (branches inatteignables exclues). La fusion se fera avec une nouvelle mesure de l'indicateur 1, pour ne pas comparer deux méthodes de calcul |
 
 ### Activer SonarQube Cloud (action du propriétaire du dépôt)
 
