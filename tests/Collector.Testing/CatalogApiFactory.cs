@@ -46,6 +46,9 @@ public sealed class CatalogApiFactory(string? rabbitMqUri = null) : WebApplicati
         TestAuthentication.Configure(builder);
     }
 
+    /// <summary>Chaîne de connexion complète (identifiants compris) de la base de test.</summary>
+    public string DatabaseConnectionString => _postgres.GetConnectionString();
+
     public HttpClient CreateClientFor(TestUser? user) => TestAuthentication.Authorize(CreateClient(), user);
 
     public async Task<T> WithDbAsync<T>(Func<CatalogDbContext, Task<T>> action)

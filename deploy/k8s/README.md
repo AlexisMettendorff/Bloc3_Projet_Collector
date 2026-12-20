@@ -24,12 +24,24 @@ Depuis la racine du dépôt :
 ./deploy/k8s/deploy.ps1 -SkipPlatform -KeycloakReplicas 1   # poste à moins de 8 Go libres (voir docs/07, D14)
 ```
 
+Une seule fois par cluster, chiffrer les Secrets au repos dans etcd (redémarre le plan de contrôle, R-12) :
+
+```bash
+deploy/k8s/platform/encrypt-secrets.sh
+```
+
 Après le déploiement, vérifier le parcours et l'isolation (bash) :
 
 ```bash
 deploy/audit/smoke-test.sh              # parcours authentifié de bout en bout, comptes temporaires supprimés à la fin
 deploy/audit/smoke-test.sh --failover   # idem sous trafic, en supprimant un pod Keycloak puis un nœud RabbitMQ
-deploy/audit/run-probes.sh              # 26 contrôles de sécurité (voir docs/08)
+deploy/audit/run-probes.sh              # 28 contrôles de sécurité (voir docs/08), code de sortie 1 au premier écart
+```
+
+Rotation d'un mot de passe applicatif, sans redémarrer les pods (à faire chaque trimestre) :
+
+```bash
+deploy/k8s/rotate-credentials.sh catalog db          # ou : notifications, amqp ; --reconnect pour le prouver
 ```
 
 Le script est idempotent. Les mots de passe (PostgreSQL, RabbitMQ, Keycloak, Grafana) sont générés au premier
@@ -60,6 +72,8 @@ kubectl get secret grafana-admin -n observability -o jsonpath='{.data.admin-pass
 |---|---|
 | `platform/traefik-values.yaml`, `platform/tls-options.yaml` | Ingress controller, redirection HTTPS, TLS ≥ 1.2, suites AEAD |
 | `platform/cert-issuers.yaml` | AC interne (cert-manager) qui signe les certificats des Ingress et des flux internes (PostgreSQL, RabbitMQ, Keycloak) |
+| `platform/encrypt-secrets.sh` | Chiffrement des Secrets au repos dans etcd (clé hors du dépôt, dans `~/.minikube/files`) |
+| `rotate-credentials.sh` | Rotation d'un mot de passe PostgreSQL ou RabbitMQ, appliquée par CNPG ou l'opérateur de topologie |
 | `platform/topology-operator-ca.yaml` | Montage de l'AC interne dans l'opérateur de topologie RabbitMQ (API de gestion en HTTPS) |
 | `apps/05-admission-policy.yaml` | Politique d'admission : seules les images du projet sont admises dans `collector` et `identity` |
 | `platform/observability/` | Valeurs Helm de Prometheus, Grafana, OTel Collector ; Jaeger ; tableau de bord Grafana (as code) |
@@ -84,3 +98,4 @@ kubectl get secret grafana-admin -n observability -o jsonpath='{.data.admin-pass
 | Certificats publics | AC interne auto-signée | ACME (Let's Encrypt, défi DNS-01) |
 | Images | Chargées dans Minikube (`image load`), registre contrôlé à l'admission | GHCR, images signées (cosign) et signature vérifiée à l'admission |
 | Alertes | Visibles dans Alertmanager | Envoyées vers Teams |
+| Secrets | Chiffrés dans etcd avec une clé locale (secretbox) ; rotation par script | Chiffrement KMS v2 (Azure Key Vault) ; coffre-fort de secrets (External Secrets Operator) |

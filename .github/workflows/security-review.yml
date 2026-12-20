@@ -1,0 +1,33 @@
+# R-13 (docs/08) : revue trimestrielle de la sécurité par le security champion.
+# Chaque début de trimestre, une issue reprend la liste de contrôle de .github/security-review-checklist.md :
+# la revue ne dépend pas de la mémoire de quelqu'un, et son historique reste dans le dépôt.
+name: Revue de sécurité trimestrielle
+
+on:
+  schedule:
+    - cron: "0 7 1 1,4,7,10 *" # 1er janvier, avril, juillet et octobre, 07:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+  issues: write
+
+jobs:
+  issue:
+    name: Ouvrir la revue du trimestre
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - name: Issue de revue (une seule par trimestre)
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          title="Revue de sécurité $(date -u +%Y)-T$(( ($(date -u +%-m) - 1) / 3 + 1 ))"
+          gh label create securite --color B60205 --description "Sécurité (docs/08)" --force
+          existing=$(gh issue list --label securite --state all --search "\"$title\" in:title" --json number --jq length)
+          if [ "$existing" -eq 0 ]; then
+            gh issue create --title "$title" --label securite --body-file .github/security-review-checklist.md
+          else
+            echo "« $title » existe déjà"
+          fi

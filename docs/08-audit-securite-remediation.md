@@ -235,6 +235,9 @@ développeurs à prendre ces actions en binôme.
 | Un seul Keycloak dans le bac à sable | La VM Minikube (7,6 Go) et l'hôte (15,3 Go, 2 Go libres) ne tiennent pas 2 Keycloak, 3 RabbitMQ et 3 PostgreSQL redémarrant ensemble (incident D14). La bascule a été **prouvée** avec 2 réplicas, puis le bac à sable est revenu à 1 (`-KeycloakReplicas 1`) | Production : 2 réplicas, valeur par défaut de `deploy.ps1` |
 | Sauvegardes sur le même nœud que la base (bac à sable) | Limite propre à Minikube : elles protègent contre l'erreur humaine et la corruption logique, pas contre la perte du nœud | En production : stockage objet managé, autre région, verrouillage d'objets (WORM) |
 | Cluster de démonstration sur un seul nœud | Limite propre à Minikube, sans objet en production | — |
+| Clé de chiffrement d'etcd sur le nœud d'etcd (bac à sable, après R-12) | La clé protège les copies et sauvegardes d'etcd, pas un administrateur du nœud. Sur Minikube, il n'existe pas de service de gestion de clés | Production : chiffrement KMS v2, clé dans Azure Key Vault (natif sur AKS) |
+| Keycloak lit encore ses secrets (base, administrateur d'amorçage) en variables d'environnement (après R-12) | Keycloak ne lit sa configuration qu'en variables ou en options ; ces deux secrets ne sont accessibles qu'au pod Keycloak, sans shell, dans un namespace où l'admission n'accepte que nos images. La rotation du mot de passe de base demande un redémarrage progressif de Keycloak | Source de configuration *keystore* de Keycloak, à évaluer avec le coffre-fort de secrets |
+| Rotation : fenêtre de quelques secondes où une **nouvelle** connexion peut être refusée (après R-12) | Le serveur et les fichiers montés ne changent pas au même instant. Les connexions déjà ouvertes des pools masquent cette fenêtre, et aucune erreur n'a été observée | Deux comptes utilisés en alternance, avec le coffre-fort de secrets |
 
 ## 8.5 Mise en œuvre de l'horizon 1 (19/12/2026)
 
@@ -283,17 +286,37 @@ flux change les ports, donc les NetworkPolicies de R-05, et il valait mieux les 
 Chacun a été vu en **vérifiant** l'état atteint (parcours de bout en bout, alerte réellement reçue) et non en
 constatant que les manifests s'appliquaient.
 
-## 8.7 Suivi
+## 8.7 Mise en œuvre de l'horizon 3 (20/12/2026)
 
-| Indicateur | Audit (19/12/2026) | Après l'horizon 1 (19/12/2026) | Après l'horizon 2 (20/12/2026) | Cible avant mise en production |
-|---|---|---|---|---|
-| Écarts relevés par `run-probes.sh` | **7 / 21** | **4 / 22** (A-05 ×2, A-06, A-12 : horizon 2) | **0 / 26** | 0 |
-| Constats critiques et élevés ouverts | **4** | **0** | **0** | 0 |
-| Contournements RG-07 détectés (corpus) | **1 / 12** | **12 / 12**, 0 faux positif sur 13 textes ordinaires | **12 / 12**, 0 faux positif | 12 / 12, sans faux positif |
-| Restauration de sauvegarde testée | Jamais | **RPO 11 s, RTO 47 s** | **RPO 0 s, RTO 90 s** (TLS de bout en bout) | Mensuelle, RPO < 5 min, RTO < 1 h |
-| Flux internes chiffrés et vérifiés | 0 / 4 | 1 / 4 (stockage de sauvegarde) | **4 / 4** (PostgreSQL, AMQP, Keycloak, sauvegarde) | Tous |
-| Alerte sur une attaque rejouée | Aucune | Aucune | **2 alertes** (force brute) | Reçue par l'équipe sous 5 min |
-| Erreurs pendant la perte d'un pod Keycloak ou RabbitMQ | Non mesuré (1 seul pod de chaque : coupure certaine) | Idem | **0 / 36** | 0 |
+L'horizon 3 relève de l'amélioration continue. Ce qui pouvait être livré et **vérifié** sur le bac à sable l'a été ;
+le reste est préparé pour être déclenché sans nouvelle conception (recette, prestataire).
+
+| Action | Ce qui a été livré | Écart par rapport au plan | Preuve de clôture |
+|---|---|---|---|
+| **R-12** Secrets | (1) **Chiffrement au repos des Secrets dans etcd** (secretbox) par [`encrypt-secrets.sh`](../deploy/k8s/platform/encrypt-secrets.sh) : clé générée hors du dépôt, option de l'API server enregistrée dans le profil Minikube pour survivre aux redémarrages, Secrets existants réécrits. (2) Identifiants des API et des migrations **montés en fichiers** (volume projeté, mode 0440, groupe du pod) au lieu de variables d'environnement ; chaînes de connexion sans identifiants ; le mot de passe est **relu à chaque nouvelle connexion** ([`SecretFiles`](../src/Collector.ServiceDefaults/Security/SecretFiles.cs)). (3) **Rotation sans redémarrage** par [`rotate-credentials.sh`](../deploy/k8s/rotate-credentials.sh) : PostgreSQL (rôles gérés par CNPG, propriétaire de la base compris) et RabbitMQ (opérateur de topologie) | Coffre-fort de secrets (External Secrets Operator) **non déployé** : sans coffre réel derrière, il n'ajoutait qu'un composant. Il est prévu avec Azure Key Vault en production, où il apportera aussi les deux comptes en alternance. Keycloak garde ses secrets en variables (risque résiduel) | Avant : **74 Secrets sur 74 en clair** dans etcd, lus directement avec etcdctl ; après : **0 sur 73**. Sondes A-13 : etcd chiffré, aucune variable d'environnement des API issue d'un Secret. Rotation sur le cluster : mot de passe PostgreSQL de catalog et mot de passe AMQP de notifications changés, connexions existantes **fermées de force** côté serveur, pods restés prêts, **0 redémarrage**, parcours de bout en bout validé ensuite. Test d'intégration : la connexion suivante utilise le nouveau mot de passe, et le refus avant la mise à jour du fichier prouve qu'il vient bien du fichier |
+| **R-13** Vérification indépendante | (1) **Cahier des charges du test d'intrusion** ([09](09-test-intrusion-cahier-des-charges.md)) : boîte grise, périmètre priorisé sur la logique métier et RG-07, règles d'engagement, contre-test inclus, prestataire qualifié PASSI. (2) `run-probes.sh` renvoie un code d'erreur au premier écart ; job nocturne sur la recette, **inactif** tant que la recette n'existe pas (variable `RECETTE_ENABLED`, runner auto-hébergé, aucun kubeconfig dans GitHub). (3) **Revue trimestrielle** : un workflow ouvre chaque trimestre une issue avec la [liste de contrôle](../.github/security-review-checklist.md) | Le test d'intrusion lui-même et les sondes sur la recette attendent respectivement le prestataire et l'environnement | Sondes : 28 contrôles, 0 écart, code de sortie 0 ; actionlint sans constat sur les deux workflows |
+
+**Incident de mise en œuvre** (D18 en [07 § 7.5](07-deploiement-montee-en-charge.md)) : la première rotation n'a pas
+été appliquée par CNPG, qui ne surveille que les Secrets portant le label `cnpg.io/reload`. Les pods lisaient déjà le
+nouveau mot de passe et sont passés **non prêts**. Le script l'a détecté (version du Secret appliquée par CNPG
+comparée à la version écrite) et s'est arrêté. Avec le label, posé désormais par `deploy.ps1`, CNPG a appliqué le
+mot de passe en quelques secondes et les pods sont redevenus prêts **sans redémarrage**. Sans ce contrôle, la
+rotation aurait semblé réussir et la panne serait apparue plus tard, à la première reconnexion.
+
+## 8.8 Suivi
+
+| Indicateur | Audit (19/12/2026) | Après l'horizon 1 (19/12/2026) | Après l'horizon 2 (20/12/2026) | Après l'horizon 3 (20/12/2026) | Cible avant mise en production |
+|---|---|---|---|---|---|
+| Écarts relevés par `run-probes.sh` | **7 / 21** | **4 / 22** (A-05 ×2, A-06, A-12 : horizon 2) | **0 / 26** | **0 / 28** | 0 |
+| Constats ouverts : critiques et élevés / moyens / faibles | **4** / 8 / 1 | **0** / 8 / 1 | **0** / 0 / 1 | **0 / 0 / 0** (A-13 clos, part Keycloak acceptée en risque résiduel) | 0 critique ni élevé |
+| Contournements RG-07 détectés (corpus) | **1 / 12** | **12 / 12**, 0 faux positif sur 13 textes ordinaires | **12 / 12**, 0 faux positif | **12 / 12**, 0 faux positif | 12 / 12, sans faux positif |
+| Restauration de sauvegarde testée | Jamais | **RPO 11 s, RTO 47 s** | **RPO 0 s, RTO 90 s** (TLS de bout en bout) | Inchangé | Mensuelle, RPO < 5 min, RTO < 1 h |
+| Flux internes chiffrés et vérifiés | 0 / 4 | 1 / 4 (stockage de sauvegarde) | **4 / 4** (PostgreSQL, AMQP, Keycloak, sauvegarde) | 4 / 4 | Tous |
+| Alerte sur une attaque rejouée | Aucune | Aucune | **2 alertes** (force brute) | 2 alertes | Reçue par l'équipe sous 5 min |
+| Erreurs pendant la perte d'un pod Keycloak ou RabbitMQ | Non mesuré (1 seul pod de chaque : coupure certaine) | Idem | **0 / 36** | 0 / 36 | 0 |
+| Secrets en clair dans etcd | 74 / 74 (mesuré à l'horizon 3) | Idem | Idem | **0 / 73** | 0 |
+| Rotation d'un mot de passe applicatif | Redémarrage des pods | Idem | Idem | **Sans redémarrage**, vérifiée | Trimestrielle |
+| Test d'intrusion externe | — | — | — | Cahier des charges prêt | Fait, contre-test sans critique ni élevé |
 
 Le plan est relu à chaque fin de sprint. Les constats nouveaux remontés par la CI ou les sondes y sont ajoutés avec
 la même cotation. Ces indicateurs complètent l'indicateur 3 (sécurité) de [01](01-indicateurs-qualite.md).
@@ -311,9 +334,11 @@ les angles morts de ses concepteurs.
 Cluster déployé au préalable par `./deploy/k8s/deploy.ps1` (voir [07](07-deploiement-montee-en-charge.md)), puis :
 
 ```bash
-deploy/audit/run-probes.sh              # 26 contrôles, résumé « Écarts par rapport à la cible »
+deploy/audit/run-probes.sh              # 28 contrôles, code de sortie 1 au premier écart
 deploy/audit/smoke-test.sh              # parcours authentifié de bout en bout (comptes temporaires)
 deploy/audit/smoke-test.sh --failover   # idem sous trafic, en supprimant un Keycloak puis un nœud RabbitMQ
 deploy/k8s/backup/restore-test.sh       # restauration chronométrée : RPO et RTO mesurés
+deploy/audit/etcd-secrets.sh            # Secrets en clair dans etcd (lecture directe, sans l'API server)
+deploy/k8s/rotate-credentials.sh catalog db --reconnect   # rotation prouvée : connexions fermées, 0 redémarrage
 dotnet test tests/Collector.Catalog.UnitTests   # corpus d'abus RG-07 et garde-fous contre les faux positifs
 ```

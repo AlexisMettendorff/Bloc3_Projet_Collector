@@ -9,4 +9,5 @@
 | 2. POC | [05-architecture.md](05-architecture.md) | 2 | Rédigé |
 | 2. POC | [06-experimentation.md](06-experimentation.md) | 1 | Réalisé |
 | 2. POC | [07-deploiement-montee-en-charge.md](07-deploiement-montee-en-charge.md) | 5 | Réalisé |
-| 3. Remédiation | [08-audit-securite-remediation.md](08-audit-securite-remediation.md) | 8 | Audit réalisé (13 constats, sondes reproductibles), plan priorisé ; horizons 1 et 2 livrés (0 critique ou élevé ouvert, 0 écart sur 26 contrôles) |
+| 3. Remédiation | [08-audit-securite-remediation.md](08-audit-securite-remediation.md) | 8 | Audit réalisé (13 constats, sondes reproductibles), plan priorisé ; horizons 1, 2 et 3 livrés (aucun constat ouvert, 0 écart sur 28 contrôles) |
+| 3. Remédiation | [09-test-intrusion-cahier-des-charges.md](09-test-intrusion-cahier-des-charges.md) | 8 | Prêt à envoyer aux prestataires |

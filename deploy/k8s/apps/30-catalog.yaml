@@ -65,31 +65,25 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
         runAsGroup: 10001
+        fsGroup: 10001     # groupe propriétaire des fichiers de secrets (R-12)
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: api
-          image: collector/catalog-api:0.2.5
+          image: collector/catalog-api:0.2.6
           imagePullPolicy: IfNotPresent
           ports:
             - { name: http, containerPort: 8080 }
           envFrom:
             - configMapRef: { name: catalog-api-config }
           env:
-            - name: DB_USER
-              valueFrom: { secretKeyRef: { name: catalog-db, key: username } }
-            - name: DB_PASSWORD
-              valueFrom: { secretKeyRef: { name: catalog-db, key: password } }
-            - name: AMQP_USER
-              valueFrom: { secretKeyRef: { name: catalog-amqp, key: username } }
-            - name: AMQP_PASSWORD
-              valueFrom: { secretKeyRef: { name: catalog-amqp, key: password } }
+            - { name: Secrets__Directory, value: /etc/collector/secrets }
             # Connexion chiffrée et authentifiée à PostgreSQL : VerifyFull contrôle l'AC et le nom d'hôte (R-06).
             # GSS Encryption Mode=Disable : pas de
             # Kerberos ici ; évite une tentative de négociation GSS à chaque connexion (bibliothèque absente de l'image).
             - name: ConnectionStrings__Catalog
-              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt;GSS Encryption Mode=Disable;Maximum Pool Size=20"
+              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt;GSS Encryption Mode=Disable;Maximum Pool Size=20"
             - name: ConnectionStrings__RabbitMq
-              value: "amqps://$(AMQP_USER):$(AMQP_PASSWORD)@rabbitmq.messaging.svc:5671/collector"
+              value: "amqps://rabbitmq.messaging.svc:5671/collector"
             - name: K8S_POD_NAME
               valueFrom: { fieldRef: { fieldPath: metadata.name } }
           startupProbe:
@@ -114,12 +108,25 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
+            - { name: secrets, mountPath: /etc/collector/secrets, readOnly: true }
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
         # AC interne (certificat public seulement), recopiée par deploy.ps1 : vérification des flux internes (R-06)
         - name: collector-ca
           secret: { secretName: collector-ca }
+        # R-12 : identifiants montés en fichiers (lus par SecretFiles), lisibles par le seul groupe du pod.
+        # Pas de subPath : le kubelet met les fichiers à jour quand le Secret change (rotation sans redémarrage)
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: catalog-db
+                  items: [{ key: username, path: db-username }, { key: password, path: db-password }]
+              - secret:
+                  name: catalog-amqp
+                  items: [{ key: username, path: amqp-username }, { key: password, path: amqp-password }]
 ---
 apiVersion: autoscaling/v2
 kind: HorizontalPodAutoscaler

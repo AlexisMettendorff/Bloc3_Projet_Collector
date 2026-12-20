@@ -20,6 +20,8 @@ builder.Services.AddDbContext<CatalogDbContext>(o => o
         // le nom d'application identifie aussi le service dans pg_stat_activity
         ds.Name = "catalog-api";
         ds.ConnectionStringBuilder.ApplicationName ??= "catalog-api";
+        // R-12 : en Kubernetes, identifiants lus dans des fichiers (mot de passe relu à chaque connexion)
+        ds.UseCollectorSecretFiles(builder.Configuration);
     }))
     .UseSnakeCaseNamingConvention());
 

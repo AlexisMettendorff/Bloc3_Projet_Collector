@@ -6,6 +6,7 @@
 #
 # Usage (bash ou Git Bash, depuis la racine du dépôt) : deploy/audit/run-probes.sh
 # Prérequis : kubectl (ou variable KUBECTL), curl ; le port local 8443 doit être libre.
+# Code de sortie : 0 sans écart, 1 sinon (exécution planifiée, R-13).
 set -uo pipefail
 
 KUBECTL=${KUBECTL:-kubectl}
@@ -76,6 +77,14 @@ result A-07 "certificat de Keycloak (8443) émis par l'AC interne" \
 pg_issuer=$("$KUBECTL" exec -n data pg-1 -c postgres -- openssl x509 -noout -issuer -in /controller/certificates/server.crt 2>/dev/null)
 result A-07 "certificat de PostgreSQL émis par l'AC interne" "$(has 'Collector Sandbox CA' "$pg_issuer" && echo oui || echo non)" "oui"
 
+echo "== Secrets (R-12)"
+result A-13 "Secrets chiffrés au repos dans etcd" \
+  "$(KUBECTL=$KUBECTL "$HERE/etcd-secrets.sh" >/dev/null 2>&1 && echo oui || echo non)" "oui"
+# Les identifiants des API sont montés en fichiers : aucune variable d'environnement ne doit venir d'un Secret
+env_secrets=$("$KUBECTL" get pods -n collector -l app.kubernetes.io/component=api \
+  -o jsonpath='{range .items[*].spec.containers[*].env[*]}{.valueFrom.secretKeyRef.name}{" "}{end}' | tr -d ' ')
+result A-13 "API : secret en variable d'environnement" "$([[ -z $env_secrets ]] && echo aucun || echo "$env_secrets")" "aucun"
+
 echo "== Exposition externe (via Traefik)"
 "$KUBECTL" port-forward -n ingress svc/traefik 8443:443 >/dev/null 2>&1 & PF=$!
 sleep 4
@@ -105,3 +114,4 @@ echo "  ($limited réponses 429 sur 1 500)"
 
 echo
 echo "Écarts par rapport à la cible : $ecarts"
+[[ $ecarts -eq 0 ]]

@@ -20,21 +20,19 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
         runAsGroup: 10001
+        fsGroup: 10001     # groupe propriétaire des fichiers de secrets (R-12)
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          image: collector/catalog-api:0.2.5
+          image: collector/catalog-api:0.2.6
           imagePullPolicy: IfNotPresent
           args: ["--migrate-only"]
           env:
             - { name: ASPNETCORE_ENVIRONMENT, value: Production }
             - { name: Logging__Console__FormatterName, value: json }
-            - name: DB_USER
-              valueFrom: { secretKeyRef: { name: catalog-db, key: username } }
-            - name: DB_PASSWORD
-              valueFrom: { secretKeyRef: { name: catalog-db, key: password } }
+            - { name: Secrets__Directory, value: /etc/collector/secrets }
             - name: ConnectionStrings__Catalog
-              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt"
+              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -45,12 +43,22 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
+            - { name: secrets, mountPath: /etc/collector/secrets, readOnly: true }
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
         # AC interne (certificat public seulement), recopiée par deploy.ps1 : vérification des flux internes (R-06)
         - name: collector-ca
           secret: { secretName: collector-ca }
+        # R-12 : identifiants montés en fichiers (lus par SecretFiles), lisibles par le seul groupe du pod.
+        # Pas de subPath : le kubelet met les fichiers à jour quand le Secret change (rotation sans redémarrage)
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: catalog-db
+                  items: [{ key: username, path: db-username }, { key: password, path: db-password }]
 ---
 apiVersion: batch/v1
 kind: Job
@@ -71,21 +79,19 @@ spec:
         runAsNonRoot: true
         runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
         runAsGroup: 10001
+        fsGroup: 10001     # groupe propriétaire des fichiers de secrets (R-12)
         seccompProfile: { type: RuntimeDefault }
       containers:
         - name: migrate
-          image: collector/notifications-api:0.2.5
+          image: collector/notifications-api:0.2.6
           imagePullPolicy: IfNotPresent
           args: ["--migrate-only"]
           env:
             - { name: ASPNETCORE_ENVIRONMENT, value: Production }
             - { name: Logging__Console__FormatterName, value: json }
-            - name: DB_USER
-              valueFrom: { secretKeyRef: { name: notifications-db, key: username } }
-            - name: DB_PASSWORD
-              valueFrom: { secretKeyRef: { name: notifications-db, key: password } }
+            - { name: Secrets__Directory, value: /etc/collector/secrets }
             - name: ConnectionStrings__Notifications
-              value: "Host=pg-rw.data.svc;Port=5432;Database=notifications;Username=$(DB_USER);Password=$(DB_PASSWORD);SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt"
+              value: "Host=pg-rw.data.svc;Port=5432;Database=notifications;SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt"
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
@@ -96,9 +102,19 @@ spec:
           volumeMounts:
             - { name: tmp, mountPath: /tmp }
             - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
+            - { name: secrets, mountPath: /etc/collector/secrets, readOnly: true }
       volumes:
         - name: tmp
           emptyDir: { sizeLimit: 16Mi }
         # AC interne (certificat public seulement), recopiée par deploy.ps1 : vérification des flux internes (R-06)
         - name: collector-ca
           secret: { secretName: collector-ca }
+        # R-12 : identifiants montés en fichiers (lus par SecretFiles), lisibles par le seul groupe du pod.
+        # Pas de subPath : le kubelet met les fichiers à jour quand le Secret change (rotation sans redémarrage)
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: notifications-db
+                  items: [{ key: username, path: db-username }, { key: password, path: db-password }]

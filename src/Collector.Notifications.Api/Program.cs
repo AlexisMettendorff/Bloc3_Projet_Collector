@@ -19,6 +19,8 @@ builder.Services.AddDbContext<NotificationsDbContext>(o => o
         // le nom d'application identifie aussi le service dans pg_stat_activity
         ds.Name = "notifications-api";
         ds.ConnectionStringBuilder.ApplicationName ??= "notifications-api";
+        // R-12 : en Kubernetes, identifiants lus dans des fichiers (mot de passe relu à chaque connexion)
+        ds.UseCollectorSecretFiles(builder.Configuration);
     }))
     .UseSnakeCaseNamingConvention());
 

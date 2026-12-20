@@ -13,8 +13,9 @@ namespace Collector.ServiceDefaults.Messaging;
 /// </summary>
 /// <remarks>
 /// URI lue dans <c>ConnectionStrings:RabbitMq</c>, ex. <c>amqps://catalog:***@rabbitmq:5671/collector</c>
-/// (en Kubernetes, injectée depuis un Secret). Chaque service a son propre utilisateur au moindre privilège :
-/// aucun service n'a le droit <c>configure</c>, la topologie appartient à l'infrastructure.
+/// (en Kubernetes, sans identifiants : ils sont lus dans des fichiers, voir <see cref="SecretFiles"/>).
+/// Chaque service a son propre utilisateur au moindre privilège : aucun service n'a le droit <c>configure</c>,
+/// la topologie appartient à l'infrastructure.
 /// </remarks>
 public sealed class RabbitMqConnectionProvider(IConfiguration configuration, IHostEnvironment environment) : IAsyncDisposable
 {
@@ -48,6 +49,8 @@ public sealed class RabbitMqConnectionProvider(IConfiguration configuration, IHo
                     NetworkRecoveryInterval = TimeSpan.FromSeconds(5),
                     RequestedHeartbeat = TimeSpan.FromSeconds(30),
                 };
+                // R-12 : en Kubernetes, l'URI ne contient pas d'identifiants, ils sont lus dans des fichiers
+                factory.UseCollectorSecretFiles(configuration);
                 // amqps:// (R-06) : certificat du broker vérifié par l'AC interne du cluster, nom compris
                 if (factory.Ssl.Enabled && InternalCertificateAuthority.CreateValidator(configuration) is { } validator)
                 {

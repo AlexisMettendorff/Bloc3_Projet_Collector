@@ -82,8 +82,16 @@ spec:
       owner: catalog_app
       secret:
         name: catalog-db-credentials
+  # Rôles gérés : CNPG applique le mot de passe de chaque Secret, à la création comme à chaque modification
+  # (rotation sans redémarrage, R-12 : deploy/k8s/rotate-credentials.sh)
   managed:
     roles:
+      # Propriétaire créé par initdb : le Secret de bootstrap ne sert qu'une fois, d'où sa déclaration ici
+      - name: catalog_app
+        ensure: present
+        login: true
+        passwordSecret:
+          name: catalog-db-credentials
       - name: notifications_app
         ensure: present
         login: true

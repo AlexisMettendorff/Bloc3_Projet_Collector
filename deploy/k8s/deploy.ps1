@@ -21,7 +21,7 @@
 param(
     [string] $ClusterProfile = 'collector-sandbox',
     # Tag immuable : « minikube image load » ne remplace pas une image déjà chargée sous le même tag (incident D15)
-    [string] $Version = '0.2.5',
+    [string] $Version = '0.2.6',
     # Reconstruit les images avec le Docker de l'hôte avant de les charger dans Minikube
     [switch] $BuildImages,
     # Ne réinstalle pas les charts de plateforme et d'observabilité
@@ -136,6 +136,8 @@ function Set-SharedCredential {
         # Le Topology Operator RabbitMQ n'importe que les Secrets qui portent son label
         $labels = 'app.kubernetes.io/managed-by: deploy.ps1'
         if ($t.Namespace -eq 'messaging') { $labels += ', rabbitmq.com/topology-operator: "true"' }
+        # CNPG ne surveille que les Secrets qui portent ce label : sans lui, une rotation n'est pas appliquée (R-12)
+        if ($t.Namespace -eq 'data') { $labels += ', cnpg.io/reload: "true"' }
         Set-Manifest @"
 apiVersion: v1
 kind: Secret
@@ -196,6 +198,12 @@ Invoke-Kubectl apply -f "$k8s\apps\00-namespaces.yaml"
 Invoke-Kubectl apply -f "$k8s\apps\05-admission-policy.yaml"
 
 Write-Step 'Secrets (générés s''ils n''existent pas)'
+# R-12 : sans chiffrement au repos, etcd conserve les Secrets en clair. Activation unique, hors de ce script
+# (elle redémarre le plan de contrôle) : deploy/k8s/platform/encrypt-secrets.sh
+$apiServer = & minikube -p $ClusterProfile ssh -- 'sudo cat /etc/kubernetes/manifests/kube-apiserver.yaml'
+if ("$apiServer" -notmatch 'encryption-provider-config') {
+    Write-Warning 'Secrets non chiffrés dans etcd : exécuter deploy/k8s/platform/encrypt-secrets.sh (R-12)'
+}
 Set-SharedCredential 'catalog_app' @(
     @{ Name = 'catalog-db-credentials'; Namespace = 'data'; Type = 'kubernetes.io/basic-auth' },
     @{ Name = 'catalog-db'; Namespace = 'collector' })

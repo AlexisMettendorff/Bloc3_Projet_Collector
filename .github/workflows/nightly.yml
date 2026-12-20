@@ -77,3 +77,25 @@ jobs:
           docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
           image --quiet --scanners vuln ${VEX:+--vex "/out/$VEX" --show-suppressed} --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
           "scan/${{ matrix.image.name }}"
+
+  # R-13 (docs/08) : sondes d'audit et parcours de bout en bout, chaque nuit, sur l'environnement de recette.
+  # La recette n'existe pas encore : le job est ignoré tant que la variable de dépôt RECETTE_ENABLED ne vaut
+  # pas « true ». Il tourne alors sur un runner auto-hébergé dans le réseau de la recette, qui porte son propre
+  # accès au cluster : aucun kubeconfig n'est stocké dans GitHub.
+  recette-probes:
+    name: Sondes de sécurité (recette)
+    if: vars.RECETTE_ENABLED == 'true'
+    runs-on: [self-hosted, recette]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Code de sortie non nul au premier écart : le job échoue et GitHub prévient l'équipe
+      - name: Sondes d'audit
+        run: |
+          set -o pipefail
+          deploy/audit/run-probes.sh | tee probes.txt
+          { echo '```'; cat probes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Parcours de bout en bout
+        run: deploy/audit/smoke-test.sh
