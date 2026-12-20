@@ -175,7 +175,61 @@ Chronologie de l'HPA au passage 1 (relevé toutes les 15 s et événements `Succ
 2. **L'HPA a réagi avant toute dégradation visible.** À 174 % de la requête CPU, chaque pod consommait environ 170 m sur une limite de 500 m : la limite n'était pas atteinte. C'est le comportement voulu : on ajoute de la capacité avant la saturation.
 3. **Axe d'amélioration : la requête CPU est sous-dimensionnée.** Avec 100 m demandés, le service franchit la cible dès 65 req/s par pod, alors qu'il en supporte bien plus sans perte de latence. En production, il faudra calibrer la requête sur la consommation mesurée en régime nominal, soit environ 150 à 200 m, pour ne pas lancer des pods inutiles. On pourra aussi ajouter une métrique de débit (req/s par pod via Prometheus Adapter ou KEDA), plus directement liée à la charge qu'un pourcentage de CPU.
 4. **Le maximum de 5 réplicas est atteint dès 130 req/s.** C'est suffisant pour un POC, mais la cible de production doit être fixée d'après la volumétrie attendue de la marketplace. Le goulot suivant sera PostgreSQL. Le tableau de bord suit déjà les connexions par base et le pool Npgsql : au-delà de 5 réplicas × 20 connexions, il faudra un pooler (PgBouncer, intégré à CNPG).
-5. **Limite du protocole.** Le scénario ne couvre que la lecture. Le scénario mixte de l'indicateur 4 (80 % de lectures, 20 % d'écritures authentifiées) nécessite des jetons Keycloak générés pendant le test. Il est prévu avec la campagne de charge complète.
+5. **Limite du protocole.** Ce scénario ne couvre que la lecture. Le scénario mixte de l'indicateur 4 (80 % de lectures, 20 % d'écritures authentifiées) fait l'objet de la section suivante.
+
+### Scénario mixte : écritures authentifiées (20/12/2026)
+
+**Protocole.** Le scénario [`catalog-mixed.js`](../load-tests/k6/catalog-mixed.js) reprend la navigation précédente
+pour 80 % des itérations. Les 20 % restantes sont des écritures authentifiées, à parts égales :
+- création d'un article (US-02, détecteur RG-07 compris) ;
+- baisse de prix d'un article du même vendeur (US-04 : historique, événement dans l'outbox, une transaction).
+
+[`run-write-test.sh`](../load-tests/run-write-test.sh) prépare et vérifie le test :
+- **vendeurs temporaires** : créés par l'API d'administration de Keycloak, avec un mot de passe aléatoire, puis
+  supprimés avec leurs articles. Leur nombre est calculé pour rester à 15 écritures par minute et par vendeur,
+  la moitié de la limite par utilisateur (R-07) : c'est la latence qui est mesurée, pas la limite ;
+- **connexion comme le front** : chaque vendeur se connecte par Authorization Code + PKCE via Traefik. Le realm du
+  cluster n'a plus de client à mot de passe direct (R-01). Les jetons (5 min) sont rafraîchis pendant le test, à
+  des instants étalés pour ne pas créer de rafale sur Keycloak ;
+- **suivi pendant le test** : HPA et nombre de messages de l'outbox en attente, toutes les 15 s ;
+- **contrôle après le test** : délai de vidage de l'outbox, et **un événement publié par changement de prix**.
+
+Même profil de débit qu'en lecture : montée en 1 min, palier de 3 min, redescente.
+
+**Résultats** au débit de 40 itérations/s, soit environ 39 requêtes/s dont 7 écritures/s :
+
+| Mesure | Passage 1 | Passage 2 | Objectif |
+|---|---:|---:|---|
+| Requêtes (dont écritures) | 11 949 (2 015) | 11 943 (2 097) | — |
+| Écriture p50 / p95 / p99 | 6,3 / **11,7** / 67,8 ms | 6,1 / **8,8** / 14,3 ms | p95 < 500 ms ✅ |
+| Création d'article / changement de prix, p95 | — | 8,4 / 9,1 ms | — |
+| Lecture p95 | 6,6 ms | 6,0 ms | < 300 ms ✅ |
+| Latence maximale | 1,55 s | 158 ms | — |
+| Taux d'erreur | **0 %** | **0 %** | < 1 % ✅ |
+| Échecs de connexion ou de rafraîchissement des jetons | 0 | 0 | 0 |
+| Réplicas de catalog-api | 2 → 3 | 2 | — |
+| Outbox : vidée après la fin du test | en 1 s | en 1 s | — |
+| Changements de prix / événements publiés | 963 / 963 | 1 027 / 1 027 | Égalité |
+
+**Analyse.**
+1. **L'écriture coûte environ 1,5 fois la lecture** (p95 de 8,8 à 11,7 ms contre 6 ms), du fait de la transaction,
+   de la validation et de l'écriture dans l'outbox. La marge reste de deux ordres de grandeur sur l'objectif.
+2. **L'outbox suit le rythme.** Au plus 5 messages étaient en attente pendant le palier, et la file est vide 1 s
+   après la fin du test. Aucun événement ne manque : un événement publié pour chaque changement de prix.
+3. **Le maximum de 1,55 s du passage 1 coïncide avec l'ajout du 3e pod.** Comme pour la première requête tracée
+   au § 7.3, les premières requêtes d'un pod ouvrent leurs connexions (TLS PostgreSQL, clés de Keycloak, AMQPS). Le
+   p99 du passage 1 (68 ms) en porte la trace ; au passage 2, sans ajout de pod, le maximum est de 158 ms. Piste :
+   ouvrir ces connexions au démarrage, avant que le pod soit déclaré prêt.
+4. **Capacité du bac à sable : 100 itérations/s n'ont pas tenu, et ce n'est pas l'application qui a cédé.** Au
+   premier essai (100 itérations/s, 80 vendeurs), le nœud Minikube est passé `NotReady` après 2 min. La charge du nœud
+   est montée à 34, presque tous les composants ont redémarré, PostgreSQL compris, et 25 % des requêtes ont échoué
+   (incident D20). Le même hôte fait tourner 5 réplicas d'API, 3 nœuds RabbitMQ, 2 PostgreSQL, Keycloak,
+   l'observabilité et k6. Ce résultat ne dit rien de la capacité de l'application en production. Il confirme la
+   limite déjà rencontrée (D14) : la campagne à pleine charge demande un environnement de recette dimensionné.
+5. **Écart avec la charge de référence** de l'indicateur 4 (100 utilisateurs virtuels). Le test utilise un modèle
+   ouvert, exprimé en itérations par seconde, qui ne ralentit pas quand le système ralentit. Il est plus exigeant
+   qu'un nombre fixe d'utilisateurs, mais 40 itérations/s restent en dessous de la charge de référence. La mesure à
+   pleine charge est reportée à la recette.
 
 ## 7.5 Incidents de mise au point
 
@@ -199,6 +253,8 @@ Chronologie de l'HPA au passage 1 (relevé toutes les 15 s et événements `Succ
 | D16 | Topologie RabbitMQ (utilisateurs, files) plus réconciliée après le passage en TLS | L'opérateur de topologie passe en HTTPS (15671) : port bloqué par la NetworkPolicy, puis certificat signé par une AC inconnue de l'opérateur | Port 15671 dans `allow-operators` ; AC interne montée dans le conteneur de l'opérateur ([`topology-operator-ca.yaml`](../deploy/k8s/platform/topology-operator-ca.yaml)) | Activer TLS change les ports **et** les clients à qui il faut distribuer l'AC |
 | D17 | Aucune alerte après le rejeu de la force brute | `increase()` ignore la première valeur d'une série nouvelle : le compteur d'échecs d'un realm sans échec antérieur n'existait pas encore | `clamp_min(x - x offset 5m, 0) or x` | Une règle d'alerte se teste en rejouant l'attaque, comme un test unitaire |
 | D18 | Première rotation de mot de passe non appliquée ; pods catalog **non prêts** | CNPG ne surveille que les Secrets qui portent le label `cnpg.io/reload` : le rôle PostgreSQL gardait l'ancien mot de passe, alors que les pods lisaient déjà le nouveau | Label posé par `deploy.ps1` sur les Secrets de `data` ; CNPG a appliqué le mot de passe en quelques secondes, pods redevenus prêts sans redémarrage. Le script compare la version du Secret appliquée par CNPG à celle qu'il a écrite, et s'arrête sinon | Vérifier qu'un changement a été **appliqué**, pas seulement écrit |
+| D19 | k6 : aucun jeton obtenu après le premier vendeur | `cookieJar().clear()` n'effaçait pas la session Keycloak du vendeur précédent : Keycloak sautait le formulaire et redirigeait vers le front | Un pot à cookies neuf par connexion | Isoler explicitement chaque session de test |
+| D20 | Nœud `NotReady` pendant le test d'écriture à 100 itérations/s ; 25 % d'erreurs ; nettoyage des vendeurs incomplet | Hôte saturé (charge 34), comme en D14 : tous les composants partagent un seul nœud sur un poste de 15 Go. Le port-forward vers Keycloak est tombé avec le nœud | Mesure faite à 40 itérations/s ; le nettoyage rouvre le port-forward ; vendeurs restants supprimés ensuite | Distinguer la limite de l'environnement de celle de l'application ; un nettoyage doit survivre à l'incident qu'il suit |
 
 ## 7.6 Écarts avec la production et points pour l'audit (phase 3)
 

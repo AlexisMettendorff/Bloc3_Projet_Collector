@@ -1,8 +1,9 @@
-# Job k6 ; script et paramètres fournis par les ConfigMaps k6-scripts et k6-config.
+# Job k6 ; script et paramètres fournis par les ConfigMaps k6-scripts et k6-config (SCRIPT : fichier à exécuter),
+# identifiants des comptes de test par le Secret facultatif k6-credentials (scénario mixte).
 apiVersion: batch/v1
 kind: Job
 metadata:
-  name: k6-catalog-browse
+  name: k6
   namespace: load-testing
 spec:
   backoffLimit: 0
@@ -18,9 +19,10 @@ spec:
       containers:
         - name: k6
           image: grafana/k6:2.4.0
-          args: ["run", "--quiet", "/scripts/catalog-browse.js"]
+          args: ["run", "--quiet", "/scripts/$(SCRIPT)"]
           envFrom:
-            - configMapRef: { name: k6-config }   # BASE_URL, PEAK_RATE (run-load-test.ps1)
+            - configMapRef: { name: k6-config }   # SCRIPT, BASE_URL, PEAK_RATE…
+            - secretRef: { name: k6-credentials, optional: true }   # USER_PASSWORD (run-write-test.sh)
           securityContext:
             allowPrivilegeEscalation: false
             readOnlyRootFilesystem: true
