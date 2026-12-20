@@ -322,7 +322,8 @@ Le plan est relu à chaque fin de sprint. Les constats nouveaux remontés par la
 la même cotation. Ces indicateurs complètent l'indicateur 3 (sécurité) de [01](01-indicateurs-qualite.md).
 
 **Limites de l'audit.** L'audit n'a pas couvert :
-- l'analyse statique CodeQL, qui ne tournera qu'à la première exécution du workflow sur GitHub ;
+- les résultats de l'analyse statique CodeQL : le job tourne dans la CI depuis, et ses alertes arrivent dans l'onglet
+  *Security* du dépôt, où elles sont traitées comme les autres constats ;
 - le scénario de charge en écriture, mesuré depuis à 40 itérations/s (p95 écriture : 8,8 à 11,7 ms, voir
   [07 § 7.4](07-deploiement-montee-en-charge.md)) ; la pleine charge attend la recette ;
 - les modules absents du POC : paiement, chat, front web.

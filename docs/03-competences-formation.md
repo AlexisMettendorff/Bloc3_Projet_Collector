@@ -94,6 +94,6 @@ Module 1 pendant le **sprint 1** (le cluster de staging est monté en parallèle
 |---|---|---|
 | **Security champion** | Un développeur volontaire, référent sécurité de l'équipe : participe aux modélisations de menaces, revoit les PR sensibles, assure la veille CVE. 10 % de son temps y est consacré | Sécurité |
 | **Binômage et revues de code** | Rotation des binômes sur les sujets mal maîtrisés (messagerie, Kubernetes) ; les revues servent aussi à transmettre les connaissances | Architecture événementielle, Kubernetes |
-| **ADR** (*Architecture Decision Records*) | Chaque choix technique est documenté dans `docs/adr/` (contexte, options, décision) | Partage de l'architecture, onboarding |
+| **ADR** (*Architecture Decision Records*) | Chaque choix technique est documenté avec son contexte, les options écartées et la décision : [05 § 5.4](05-architecture.md#54-choix-techniques) pour le POC, [06 § 6.7](06-experimentation.md#67-conclusion--décisions) pour l'expérimentation. Avec l'équipe complète : un fichier par décision dans `docs/adr/` | Partage de l'architecture, onboarding |
 | **Guide d'onboarding** | README + scripts permettant de lancer l'environnement complet en moins d'une heure | Intégration des nouveaux arrivants |
 | **Veille et bac à sable** | Une demi-journée par sprint pour expérimenter une technologie en bac à sable (voir le protocole d'expérimentation) | Anticipation des évolutions (streaming, bot, enchères) |

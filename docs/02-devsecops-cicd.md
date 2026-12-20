@@ -10,17 +10,18 @@
 | Product Owner | Un des deux dirigeants (ex-chef de projet IT en ESN) | Il connaît le métier (salons, collectionneurs) et la gestion de projet |
 | Branches | **Trunk-based** : `main` toujours déployable, branches `feature/*` courtes (< 2 jours), merge par pull request | Limite les conflits et les intégrations « big bang » ; condition de la livraison continue |
 | Commits | Conventional Commits (`feat:`, `fix:`, `chore:`…) | Changelog et numéro de version (SemVer) générés automatiquement |
-| Revue | 1 approbation obligatoire ; 2 si le code touche à l'authentification, au paiement ou aux données personnelles (fichier `CODEOWNERS`) | Revue par les pairs = contrôle qualité **et** sécurité |
+| Revue | 1 approbation obligatoire ; 2 si le code touche à l'authentification, au paiement ou aux données personnelles (fichier `CODEOWNERS`, créé à l'arrivée des développeurs : le POC a été écrit par le lead dev seul, voir § 2.6) | Revue par les pairs = contrôle qualité **et** sécurité |
 | Definition of Ready | US rédigée, critères d'acceptation en Gherkin, risques de sécurité identifiés (*abuse cases*), estimée | Les tests d'acceptation sont écrits avant le code |
-| Definition of Done | Code revu ; tests (unitaires + acceptation) au vert ; quality gate SonarQube verte ; 0 vulnérabilité critique/haute ; déployé en staging ; documentation (README / ADR) à jour | Lie chaque livraison aux 4 indicateurs de [01-indicateurs-qualite.md](01-indicateurs-qualite.md) |
+| Definition of Done | Code revu ; tests (unitaires + acceptation) au vert ; quality gate SonarQube verte ; 0 vulnérabilité critique/haute ; déployé en staging ; documentation (README, docs/) à jour | Lie chaque livraison aux 4 indicateurs de [01-indicateurs-qualite.md](01-indicateurs-qualite.md) |
 
 ### Environnements
 
 | Environnement | Plateforme | Usage | Déploiement |
 |---|---|---|---|
 | Local | Poste Windows 11 + Docker Desktop (docker compose) | Développement, tests d'intégration (Testcontainers) | Manuel |
-| CI éphémère | Runner GitHub Actions + cluster **kind** | Tests de bout en bout, DAST, smoke test des manifests | Automatique, détruit à la fin du job |
-| Staging | **Minikube** (Kubernetes) | Recette, tests de charge, démonstration | Automatique à chaque merge sur `main` |
+| CI éphémère | Runner GitHub Actions + **Docker Compose** (images de production, Keycloak, PostgreSQL, RabbitMQ) | Tests d'intégration et d'acceptation (Testcontainers), DAST | Automatique à chaque PR et à chaque push sur `main`, détruit à la fin du job |
+| Staging (bac à sable) | **Minikube** (Kubernetes, 1 nœud) | Déploiement complet, tests de bout en bout, sondes de sécurité, tests de charge, démonstration | POC : `deploy.ps1` lancé par le lead dev ; cible : automatique à chaque merge (§ 2.6) |
+| Recette (cible) | Kubernetes dimensionné comme la production | Charge de référence, sondes nocturnes, test d'intrusion ([09](09-test-intrusion-cahier-des-charges.md)) | Automatique (runner auto-hébergé) |
 | Production (cible) | Kubernetes managé — Azure AKS, région France Central | Exploitation | Approbation manuelle (*environment protection rule*) |
 
 Le choix d'Azure pour la production cible s'appuie sur l'écosystème Microsoft déjà en place (Office 365, Exchange, Entra ID) et sur l'hébergement des données en France (RGPD).
@@ -46,89 +47,104 @@ flowchart LR
 | **1. Plan** | Affinage du backlog, rédaction des US et critères d'acceptation | **Modélisation des menaces STRIDE** des nouvelles fonctionnalités ; *abuse cases* rédigés comme critères d'acceptation (ex. : « un message de chat contenant un email est refusé ») ; classification des données (PII, paiement) | Miro/draw.io, OWASP Threat Dragon, GitHub Issues | 3 |
 | **2. Code** | Développement, tests unitaires, revue | Hooks **pre-commit** (Gitleaks : secrets ; `dotnet format`) ; analyseurs Roslyn en *warnings as errors* ; revue obligatoire avec checklist OWASP ASVS ; secrets uniquement via `dotnet user-secrets` en local, jamais dans Git ; commits signés | Visual Studio / VS Code, Gitleaks, Roslyn analyzers, GitHub branch protection | 2, 3 |
 | **3. Build** | Compilation, analyse statique | **SAST** (SonarQube Cloud, règles sécurité + *security hotspots*) ; **SCA** : audit NuGet bloquant (`NuGetAuditMode=all`), Dependabot ; détection de secrets sur tout l'historique | GitHub Actions, SonarQube Cloud, NuGet Audit, Dependabot, Gitleaks | 2, 3 |
-| **4. Test** | Tests unitaires, d'intégration, d'acceptation, E2E | Tests des règles d'autorisation (accès refusé sans rôle `seller`) ; **DAST** OWASP ZAP baseline sur l'environnement éphémère ; tests de non-exposition de données personnelles | xUnit, Testcontainers, Reqnroll, OWASP ZAP | 1, 3 |
-| **5. Release** | Construction et publication des images | Image de base minimale (*chiseled* Ubuntu .NET, utilisateur non-root) ; **scan d'image** Trivy (bloquant si CVE critique/haute) ; **SBOM** CycloneDX ; image identifiée par son *digest* et le SHA du commit, jamais par `latest` | Docker Buildx, Trivy, GitHub Container Registry | 3 |
-| **6. Deploy** | Déploiement Kubernetes | **Scan IaC** des manifests (Trivy config : pas de conteneur privilégié, `readOnlyRootFilesystem`, *limits* définies) ; Secrets Kubernetes (cible : Azure Key Vault + External Secrets) ; déploiement en *rolling update* avec *readiness probes* (pas de coupure) | Helm/Kustomize, kubectl, Trivy | 3, 4 |
+| **4. Test** | Tests unitaires, d'intégration, d'acceptation, E2E | Tests des règles d'autorisation (accès refusé sans rôle `seller`) ; **DAST** OWASP ZAP (scan d'API authentifié) sur l'environnement éphémère ; tests de non-exposition de données personnelles | xUnit, Testcontainers, Reqnroll, OWASP ZAP | 1, 3 |
+| **5. Release** | Construction et publication des images | Image de base minimale (*chiseled* Ubuntu .NET, utilisateur non-root) ; **scan d'image** Trivy (bloquant si CVE critique/haute) ; **SBOM** CycloneDX ; image identifiée par son *digest* et le SHA du commit, jamais par `latest` ; **signature cosign sans clé** et attestation du SBOM | Docker, Trivy, cosign, GitHub Container Registry | 3 |
+| **6. Deploy** | Déploiement Kubernetes | **Scan IaC** des manifests (Trivy config : pas de conteneur privilégié, `readOnlyRootFilesystem`, *limits* définies) ; Secrets générés au déploiement, chiffrés dans etcd et montés en fichiers (cible : Azure Key Vault + External Secrets) ; **politique d'admission** des images ; déploiement en *rolling update* avec *readiness probes* (pas de coupure) | Helm (socle), manifests appliqués par `deploy.ps1`, Trivy | 3, 4 |
 | **7. Operate** | Exploitation | **TLS** sur l'Ingress (cert-manager) ; authentification et autorisation centralisées (**Keycloak**, OIDC, JWT, rôles `buyer`/`seller`/`admin`) ; **NetworkPolicies** (seul l'Ingress atteint l'API, seule l'API atteint PostgreSQL) ; limitation de débit sur l'Ingress ; HPA | Traefik, cert-manager, Keycloak, Kubernetes | 3, 4 |
-| **8. Monitor** | Observabilité | Logs structurés **sans données personnelles** (pas d'email, pas de jeton) ; métriques et traces OpenTelemetry ; alertes (taux de 5xx, latence p95, échecs d'authentification répétés) ; scan quotidien des CVE | OpenTelemetry, Prometheus, Grafana, Loki | 4, 3 |
+| **8. Monitor** | Observabilité | Logs structurés **sans données personnelles** (pas d'email, pas de jeton) ; métriques et traces OpenTelemetry ; alertes (taux de 5xx, échecs d'authentification répétés, comptes verrouillés, outbox) ; scan quotidien des CVE ; sondes de sécurité rejouées ; revue de sécurité trimestrielle | OpenTelemetry, Prometheus, Grafana, Jaeger, Alertmanager | 4, 3 |
 
 ## 2.3 Chaîne de livraison et de déploiement continus
 
 ### Schéma détaillé
 
+Le schéma décrit la chaîne **telle qu'elle est implémentée** dans le dépôt. Les éléments en pointillés sont la
+cible : ils attendent un environnement qui n'existe pas encore (recette, production). L'écart et sa raison sont
+détaillés au § 2.6.
+
 ```mermaid
 flowchart TB
-    dev(["Développeur<br/>git push feature/*"]) --> pre
+    dev(["Développeur"]) --> pre
 
     subgraph LOCAL["Poste développeur"]
-        pre["Hooks pre-commit<br/>Gitleaks + dotnet format"]
+        pre["1. Hooks pre-commit<br/>Gitleaks + dotnet format"]
     end
 
-    pre --> PR(["Pull request vers main"])
+    pre --> PR(["Pull request vers main<br/>ou push sur main"])
 
-    subgraph CI["CI : GitHub Actions, à chaque PR"]
+    subgraph CI["CI : ci.yml, à chaque PR et à chaque push sur main"]
         direction TB
-        s1["1. Checkout + setup .NET 10<br/>(global.json)"]
-        s2["2. Secrets scan<br/>Gitleaks"]
-        s3["3. Restore + audit NuGet<br/>SCA, échec si CVE"]
-        s4["4. Build Release<br/>analyseurs Roslyn, warnings = erreurs"]
-        s5["5. Tests unitaires<br/>xUnit + Coverlet"]
-        s6["6. Tests d'intégration<br/>Testcontainers : PostgreSQL, RabbitMQ"]
-        s7["7. Tests d'acceptation<br/>Reqnroll / Gherkin"]
-        s8["8. Analyse SonarQube Cloud<br/>couverture, dette, SAST"]
-        qg{"Quality gate<br/>couverture ≥ 80 %<br/>note A<br/>0 vuln. critique/haute"}
-        s1 --> s2 --> s3 --> s4 --> s5 --> s6 --> s7 --> s8 --> qg
+        s2["2. Secrets<br/>Gitleaks, historique complet"]
+        s38["3 à 8. Build, tests et qualité<br/>audit NuGet, Roslyn (warnings = erreurs),<br/>tests unitaires, d'intégration (Testcontainers)<br/>et d'acceptation (Reqnroll), couverture ≥ 80 %,<br/>SonarQube Cloud"]
+        cq["8b. SAST CodeQL<br/>C# + workflows"]
+        iac["10a. IaC<br/>Trivy config"]
+        img["9 à 11. Images ×3<br/>build, scan Trivy (+ VEX), SBOM CycloneDX"]
+        dast["12-13. Environnement éphémère Docker Compose<br/>+ DAST OWASP ZAP (API authentifiée)"]
+        s2 --> img
+        s38 --> img
+        s38 --> dast
     end
 
-    PR --> s1
-    qg -- "KO" --> fail(["PR bloquée<br/>retour au développeur"])
-    qg -- "OK + revue approuvée" --> merge(["Merge sur main"])
+    PR --> s2 & s38 & cq & iac
+    CI -- "un job en échec" --> fail(["PR bloquée / main rouge<br/>retour au développeur"])
 
-    subgraph CD["CD : GitHub Actions, à chaque merge sur main"]
+    subgraph MAIN["Même workflow, sur main uniquement"]
         direction TB
-        d1["9. Build images Docker<br/>chiseled, non-root"]
-        d2["10. Scan Trivy image + IaC<br/>+ SBOM CycloneDX"]
-        d3["11. Push GHCR<br/>tag = SHA du commit"]
-        d4["12. Déploiement éphémère kind<br/>tests E2E + smoke"]
-        d5["13. DAST OWASP ZAP baseline"]
-        d6["14. Déploiement staging Minikube<br/>rolling update"]
-        d7["15. Smoke test de performance k6<br/>p95, taux d'erreur"]
-        d1 --> d2 --> d3 --> d4 --> d5 --> d6 --> d7
+        push["11b. Push GHCR<br/>tag = SHA du commit"]
+        sign["11c. Signature cosign sans clé<br/>+ attestation SBOM"]
+        push --> sign
     end
 
-    merge --> d1
-    d7 --> appr{"Approbation<br/>manuelle"}
-    appr -- "Oui" --> prod["16. Production (cible)<br/>AKS, déploiement canary"]
-    prod --> mon["Monitoring<br/>Prometheus, Grafana, alertes"]
-    d6 --> mon
+    img --> push
+
+    subgraph CD["Déploiement : scripts versionnés, lancés par le lead dev (POC)"]
+        direction TB
+        d14["14. deploy.ps1 → Minikube<br/>idempotent, attend chaque état prêt"]
+        d15["15. Vérifications après déploiement<br/>smoke-test.sh (parcours de bout en bout)<br/>run-probes.sh (28 contrôles de sécurité)"]
+        d15b["15b. Charge k6 dans le cluster<br/>avant une release ou un changement d'infra"]
+        d14 --> d15 --> d15b
+    end
+
+    sign --> d14
+    d15b --> appr{"Approbation<br/>manuelle"}
+    appr -. "Oui" .-> prod["16. Production (cible)<br/>AKS, signature vérifiée à l'admission"]
+    d14 --> mon["Monitoring<br/>Prometheus, Grafana, Jaeger, Alertmanager"]
     mon -. "incident / régression" .-> dev
 
-    nightly(["Planifié chaque nuit"]) --> n1["Scan CVE dépendances + images<br/>Trivy, audit NuGet"]
+    nightly(["nightly.yml, chaque nuit"]) --> n1["Audit NuGet + images reconstruites<br/>sur base à jour, scan Trivy"]
+    nightly -.-> n2["Sondes et parcours sur la recette<br/>(inactif tant que la recette n'existe pas)"]
     n1 -. "nouvelle CVE" .-> dev
+    trim(["security-review.yml, chaque trimestre"]) --> t1["Issue de revue de sécurité<br/>(liste de contrôle versionnée)"]
+
+    classDef cible stroke-dasharray: 5 5
+    class prod,n2 cible
 ```
 
 ### Description des étapes
 
-| # | Étape | Déclencheur | Bloquant | Sortie / artefact | Indicateur |
-|---|---|---|---|---|---|
-| 1 | Checkout + setup .NET (version fixée par `global.json`) | PR, push `main` | Oui | — | — |
-| 2 | Détection de secrets (Gitleaks) | PR | Oui | Rapport SARIF | 3 |
-| 3 | Restore + audit NuGet | PR | Oui (CVE) | Liste des paquets vulnérables | 3 |
-| 4 | Build Release, analyseurs Roslyn | PR | Oui (warning = erreur) | Binaires | 2 |
-| 5 | Tests unitaires + couverture | PR | Oui | TRX + couverture OpenCover | 1 |
-| 6 | Tests d'intégration (Testcontainers) | PR | Oui | TRX | 1 |
-| 7 | Tests d'acceptation (Reqnroll) | PR | Oui | Rapport living documentation | 1 |
-| 8 | Analyse SonarQube Cloud + quality gate | PR | Oui | Tableau de bord qualité | 1, 2, 3 |
-| 9 | Build des images Docker | Merge `main` | Oui | Images OCI | — |
-| 10 | Scan Trivy (image + manifests) + SBOM | Merge `main` | Oui (critique/haute) | Rapport SARIF, SBOM | 3 |
-| 11 | Push vers GitHub Container Registry | Merge `main` | Oui | Image `ghcr.io/...:<sha>` | — |
-| 12 | Déploiement sur cluster kind éphémère + tests E2E | Merge `main` | Oui | Résultats E2E | 1 |
-| 13 | DAST OWASP ZAP baseline | Merge `main` | Oui (alertes High) | Rapport HTML ZAP | 3 |
-| 14 | Déploiement staging Minikube | Merge `main` | Oui | Release déployée | 4 |
-| 15 | Smoke test de performance k6 | Après staging | Oui (seuils k6) | Résumé k6 (p95, erreurs) | 4 |
-| 16 | Production (cible hors POC) | Approbation manuelle | — | Release en production | 4 |
+Colonne **Mise en œuvre** : *CI* = job GitHub Actions automatique ; *Script* = script versionné, lancé à la main
+dans le POC ; *Cible* = décrit, non réalisable sans l'environnement correspondant.
 
-Pour le POC, le déploiement en staging (étape 14) s'exécute sur un **runner GitHub Actions auto-hébergé** installé sur le poste qui héberge Minikube, car un runner GitHub (cloud) ne peut pas joindre un cluster local. L'étape 16 est décrite comme cible : les consignes n'imposent pas un déploiement réel en production.
+| # | Étape | Où | Mise en œuvre | Déclencheur | Bloquant | Sortie / artefact | Indicateur |
+|---|---|---|---|---|---|---|---|
+| 1 | Hooks pre-commit (Gitleaks, `dotnet format`) | [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) | Poste | Chaque commit | Oui (commit refusé) | — | 2, 3 |
+| 2 | Détection de secrets, historique complet | job `secrets` | CI | PR, push `main` | Oui | SARIF (onglet *Security*) | 3 |
+| 3 | Restore + audit NuGet (directes et transitives) | job `build-test` | CI | PR, push `main` | Oui (CVE) | Log de restore | 3 |
+| 4 | Build Release, analyseurs Roslyn | job `build-test` | CI | PR, push `main` | Oui (warning = erreur) | Binaires | 2 |
+| 5 à 7 | Tests unitaires, d'intégration (Testcontainers), d'acceptation (Reqnroll) | job `build-test` | CI | PR, push `main` | Oui | TRX, couverture Cobertura | 1 |
+| 8 | Porte de couverture ≥ 80 % ; SonarQube Cloud + quality gate | job `build-test` | CI (SonarQube : dès que `SONAR_TOKEN` est défini, § 2.5) | PR, push `main` | Oui | Rapport de couverture, tableau de bord | 1, 2, 3 |
+| 8b | SAST CodeQL (C#, workflows) | job `codeql` | CI | PR, push `main` | Alerte dans *Security* | SARIF | 3 |
+| 9 | Build des 3 images (2 API, Keycloak) | job `images` | CI | PR, push `main` | Oui | Images OCI | — |
+| 10 | Scan Trivy des images (avec VEX pour Keycloak) et des manifests | jobs `images`, `iac` | CI | PR, push `main` | Oui (critique/haute corrigeable) | SARIF, SBOM CycloneDX | 3 |
+| 11 | Push GHCR, signature cosign sans clé, attestation SBOM | job `images` | CI | Push `main` | Oui | `ghcr.io/…:<sha>`, signature Rekor | 3 |
+| 12-13 | Environnement éphémère (Docker Compose, images de production) + DAST ZAP | job `dast` | CI | PR, push `main` | Oui (alerte High) | Rapports ZAP | 3 |
+| 14 | Déploiement sur Minikube | [`deploy.ps1`](../deploy/k8s/deploy.ps1) | Script | Après un merge, à la main | Oui (le script s'arrête si un état n'est pas atteint) | Release déployée | 4 |
+| 15 | Parcours de bout en bout et sondes de sécurité | [`smoke-test.sh`](../deploy/audit/smoke-test.sh), [`run-probes.sh`](../deploy/audit/run-probes.sh) | Script ; CI nocturne sur la recette (cible) | Après chaque déploiement | Oui (code de sortie) | Rapport des contrôles | 3, 4 |
+| 15b | Charge k6 dans le cluster | [`run-load-test.ps1`](../load-tests/run-load-test.ps1), [`run-write-test.sh`](../load-tests/run-write-test.sh) | Script | Avant une release, après un changement d'infrastructure | Oui (seuils k6) | Résumé k6, Grafana | 4 |
+| 16 | Production | — | Cible | Approbation manuelle | — | Release en production | 4 |
+| N | Scan nocturne : dépendances, images reconstruites | `nightly.yml` | CI | Chaque nuit | Oui (critique/haute corrigeable) | Rapports | 3 |
+| T | Revue de sécurité trimestrielle | `security-review.yml` | CI | 1er jour du trimestre | — | Issue avec liste de contrôle | 3 |
+
+L'étape 16 est décrite comme cible : les consignes n'imposent pas de déploiement réel en production.
 
 ## 2.4 Processus de test
 
@@ -149,38 +165,58 @@ Tests transverses, hors pyramide : performance (k6), sécurité (SAST, SCA, DAST
 
 | Type de test | Objectif | Outils | Rédigé par | Validé / exploité par | Exécution | Sortie attendue |
 |---|---|---|---|---|---|---|
-| **Unitaire** | Règles métier isolées (calcul de commission 5 %, validation d'un article, filtre anti-coordonnées du chat) | xUnit, NSubstitute, Coverlet | Développeurs | Lead dev (revue) | Chaque PR | 100 % de succès, couverture du code nouveau ≥ 80 % |
+| **Unitaire** | Règles métier isolées (calcul de commission 5 %, validation d'un article, filtre anti-coordonnées du chat) | xUnit, Coverlet (doublures écrites à la main, sans bibliothèque de mock) | Développeurs | Lead dev (revue) | Chaque PR | 100 % de succès, couverture du code nouveau ≥ 80 % |
 | **Intégration** | API + persistance + messagerie réelles (pas de mock de la base) | `WebApplicationFactory`, Testcontainers (PostgreSQL, RabbitMQ) | Développeurs | Lead dev | Chaque PR | 100 % de succès |
 | **Acceptation (fonctionnel)** | Vérifier les critères d'acceptation des user stories | Reqnroll (Gherkin, en français) | PO + QA (scénarios), développeurs (implémentation des étapes) | **PO** (validation de l'US) | Chaque PR | 100 % des critères d'acceptation au vert |
 | **Non-régression** | Garantir qu'une évolution ne casse pas l'existant | Exécution de **toute** la suite automatisée (unitaires, intégration, acceptation) | Toute l'équipe | Lead dev | Chaque PR et chaque merge | Aucun test précédemment vert ne passe au rouge |
-| **E2E / smoke** | Valider le déploiement réel (Ingress, TLS, Keycloak, services) | Scripts HTTP (k6 en mode fonctionnel), kind | QA / DevOps | DevOps | Chaque merge | Endpoints critiques répondent, jeton OIDC accepté |
-| **Performance / charge** | Mesurer latence p95, erreurs et montée en charge (HPA) | **k6** (seuils *pass/fail*), Prometheus/Grafana | QA / DevOps | Lead dev, direction (SLO) | Smoke à chaque déploiement staging ; charge complète avant release | Seuils de l'indicateur 4 respectés |
-| **Sécurité — SAST / SCA / secrets** | Failles dans le code et les dépendances | SonarQube Cloud, audit NuGet, Dependabot, Gitleaks | Automatique | Lead dev / référent sécurité | Chaque PR + nuit | 0 critique/haute, 0 secret |
-| **Sécurité — DAST** | Failles sur l'application déployée (en-têtes, cookies, injections…) | OWASP ZAP baseline | Automatique | Référent sécurité | Chaque merge | 0 alerte de niveau High |
+| **E2E / smoke** | Valider le déploiement réel (Ingress, TLS, Keycloak, services, messagerie) | [`smoke-test.sh`](../deploy/audit/smoke-test.sh) : comptes temporaires, connexion OIDC, parcours vendeur → abonnement → baisse de prix → notification ; option `--failover` (perte d'un Keycloak puis d'un nœud RabbitMQ sous trafic) | QA / DevOps | DevOps | Après chaque déploiement sur le cluster | Parcours complet, 0 erreur |
+| **Performance / charge** | Mesurer latence p95, erreurs et montée en charge (HPA) | **k6** dans le cluster (seuils *pass/fail*), Prometheus/Grafana | QA / DevOps | Lead dev, direction (SLO) | Avant une release et après un changement d'infrastructure | Seuils de l'indicateur 4 respectés |
+| **Sécurité — SAST / SCA / secrets** | Failles dans le code et les dépendances | SonarQube Cloud, CodeQL, audit NuGet, Dependabot, Gitleaks | Automatique | Lead dev / référent sécurité | Chaque PR + nuit | 0 critique/haute, 0 secret |
+| **Sécurité — DAST** | Failles sur l'application déployée (en-têtes, injections, erreurs…) | OWASP ZAP, scan d'API guidé par OpenAPI et authentifié | Automatique | Référent sécurité | Chaque PR et chaque push sur `main` | 0 alerte de niveau High |
+| **Sécurité — sondes sur le cluster** | Vérifier l'isolation réseau, l'exposition, TLS, l'authentification, les secrets, du point de vue d'un attaquant externe et d'un conteneur compromis | [`run-probes.sh`](../deploy/audit/run-probes.sh) (28 contrôles) | Référent sécurité | Lead dev | Après chaque déploiement ; chaque nuit sur la recette (cible) | 0 écart |
 | **Conformité réglementaire (RGPD)** | Pas de données personnelles dans les logs ; blocage de l'échange d'emails/téléphones dans le chat ; droit à l'effacement | Tests d'acceptation dédiés + revue | QA + DPO (externe) | DPO | Chaque PR (tests auto) + revue à chaque release | Scénarios de conformité au vert |
 | **Accessibilité (RGAA / WCAG 2.1 AA)** | Front accessible (exigence du contexte) | axe-core, Lighthouse CI | Dev front | QA | Chaque PR front (**hors POC** : pas de front dans le prototype) | Score Lighthouse a11y ≥ 90, 0 violation axe critique |
+
+### Tests appliqués au POC (état au 20/12/2026)
+
+| Type | Effectif | Exemples de ce qui est vérifié | Exécution | Dernier résultat |
+|---|---:|---|---|---|
+| Unitaires | **118** | Règles d'un article et d'un changement de prix, détecteur de coordonnées RG-07 (corpus d'abus 12/12, 13 textes ordinaires sans faux positif), validation de l'AC interne, lecture des secrets en fichiers | CI | 118/118 |
+| Intégration (Catalog) | **31** | JWT expiré, falsifié, non signé ou d'une autre audience ; historique des prix réservé au propriétaire ; changements de prix concurrents ; historique et outbox dans la même transaction ; panne du broker sans blocage ; refus AMQP hors permissions ; limite par utilisateur (429) ; caractère NUL refusé en 400 ; rotation d'un mot de passe PostgreSQL | CI (Testcontainers) | 31/31 |
+| Intégration (Notifications) | **15** | Message livré deux fois → une seule notification ; message invalide vers la file d'échec ; abonnements privés à chaque acheteur ; compte `notifications` sans droit de publication ; nombre d'articles suivis plafonné | CI (Testcontainers) | 15/15 |
+| Acceptation (Gherkin) | **36** scénarios | Critères d'acceptation des US-01 à US-07, de la consultation du catalogue à la notification de baisse de prix | CI | 36/36 |
+| Couverture | — | Lignes et branches, tous projets de `src/` | CI (porte ≥ 80 %) | 92,4 % des lignes, 85,3 % des branches |
+| Bout en bout | 1 parcours, + variante en panne | Parcours complet sur le cluster, TLS de bout en bout ; perte d'un Keycloak puis d'un nœud RabbitMQ | Script, après déploiement | 0 erreur ; 0 sur 36 en panne |
+| Charge | 2 scénarios | Navigation anonyme (130 req/s) ; mixte 80/20 avec écritures authentifiées (40 itérations/s) | Script, dans le cluster | p95 lecture 3,7 ms ; p95 écriture 8,8 à 11,7 ms ; 0 % d'erreur |
+| Sécurité : sondes | 28 contrôles | Isolation réseau, pod compromis, exposition, TLS, force brute, secrets dans etcd | Script | 0 écart |
+| Sécurité : outils | 6 outils | Gitleaks, audit NuGet, CodeQL, SonarQube, Trivy (images, IaC), OWASP ZAP | CI | 0 secret, 0 critique ou haute corrigeable, 0 alerte ZAP High |
+| Restauration | 1 scénario | Restauration complète de PostgreSQL depuis la sauvegarde, chronométrée | Script, mensuel | RPO 0 s, RTO 90 s |
+
+Effectifs relevés par `dotnet test` ; mesures détaillées et historique en [01 § 1.5](01-indicateurs-qualite.md#15-mesures-effectuées-sur-le-poc).
 
 ### Lien outils → indicateurs
 
 | Outil | Ce qu'il mesure | Indicateur | Où lire le résultat |
 |---|---|---|---|
 | Coverlet + ReportGenerator | Couverture lignes/branches | 1 | Artefact CI, SonarQube Cloud |
-| Reqnroll | Critères d'acceptation au vert | 1 | Rapport *living documentation* (artefact CI) |
+| Reqnroll | Critères d'acceptation au vert | 1 | Résultats TRX (artefact CI) |
 | SonarQube Cloud | Ratio de dette, note A–E, duplication, complexité, hotspots | 2, 3 | Tableau de bord + commentaire automatique sur la PR |
 | Analyseurs Roslyn | Règles de qualité .NET à la compilation | 2 | Log de build (échec si warning) |
 | Audit NuGet / Dependabot | CVE des dépendances | 3 | Log de restore, alertes GitHub |
 | Trivy | CVE de l'image, mauvaise configuration des manifests | 3 | Onglet *Security* GitHub (SARIF) |
 | Gitleaks | Secrets commités | 3 | Onglet *Security* GitHub |
-| OWASP ZAP | Vulnérabilités applicatives à l'exécution | 3 | Rapport HTML (artefact CI) |
-| k6 | Latence p95, taux d'erreur, débit | 4 | Résumé k6 (artefact CI), Grafana |
-| Prometheus / Grafana | Disponibilité, latence, nombre de replicas | 4 | Tableaux de bord Grafana |
+| CodeQL | Failles du code C# et des workflows | 3 | Onglet *Security* GitHub |
+| OWASP ZAP | Vulnérabilités applicatives à l'exécution | 3 | Rapports HTML et Markdown (artefact CI, résumé du job) |
+| `run-probes.sh` | Écarts de sécurité sur le cluster déployé | 3 | Sortie du script, code de sortie |
+| k6 | Latence p95, taux d'erreur, débit | 4 | Sortie du Job k6, Grafana |
+| Prometheus / Grafana / Alertmanager | Latence, erreurs, nombre de replicas, alertes | 4, 3 | Tableau de bord Grafana, Alertmanager |
 
 ### Gestion des échecs
 
 - **Test rouge en PR** : le merge est impossible (protection de branche) ; le développeur corrige dans la même branche.
 - **Test instable (*flaky*)** : mis en quarantaine avec un ticket au sprint en cours, pas désactivé silencieusement.
-- **Échec après merge sur `main`** (E2E, ZAP, k6) : priorité absolue de l'équipe ; correction immédiate ou *revert* du commit fautif. `main` doit rester déployable.
-- **Nouvelle CVE (scan de nuit)** : ticket créé automatiquement, à traiter selon le MTTR de l'indicateur 3.
+- **Échec après merge sur `main`** (images, signature, ZAP, parcours de bout en bout) : priorité absolue de l'équipe ; correction immédiate ou *revert* du commit fautif. `main` doit rester déployable.
+- **Nouvelle CVE (scan de nuit)** : le workflow nocturne échoue et GitHub notifie l'équipe ; la correction suit le MTTR de l'indicateur 3, en général par la PR que Dependabot ouvre.
 
 ## 2.5 Mise en œuvre dans le dépôt (POC)
 
@@ -193,7 +229,9 @@ Tests transverses, hors pyramide : performance (k6), sécurité (SAST, SCA, DAST
 | Fichier | Rôle |
 |---|---|
 | [`.github/workflows/ci.yml`](../.github/workflows/ci.yml) | Chaîne d'intégration : à chaque PR et à chaque merge sur `main` |
-| [`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml) | Scan planifié chaque nuit : dépendances NuGet et images reconstruites sur une base à jour |
+| [`.github/workflows/nightly.yml`](../.github/workflows/nightly.yml) | Scan planifié chaque nuit : dépendances NuGet et images reconstruites sur une base à jour ; sondes et parcours sur la recette (job inactif tant que la variable `RECETTE_ENABLED` n'est pas définie) |
+| [`.github/workflows/security-review.yml`](../.github/workflows/security-review.yml), [`security-review-checklist.md`](../.github/security-review-checklist.md) | Revue de sécurité trimestrielle : une issue par trimestre, avec la liste de contrôle |
+| [`.github/actionlint.yaml`](../.github/actionlint.yaml) | Configuration d'actionlint (vérification des workflows), label du runner de recette |
 | [`.github/dependabot.yml`](../.github/dependabot.yml) | Mises à jour hebdomadaires groupées : NuGet, images de base, actions GitHub |
 | [`.pre-commit-config.yaml`](../.pre-commit-config.yaml) | Hooks du poste développeur : Gitleaks, `dotnet format` |
 | [`SonarQube.Analysis.xml`](../SonarQube.Analysis.xml) | Paramètres d'analyse partagés par la CI et l'analyse locale |
@@ -206,12 +244,13 @@ Tests transverses, hors pyramide : performance (k6), sécurité (SAST, SCA, DAST
 |---|---|---|---|
 | `secrets` | 2 | Gitleaks 8.30.1, historique complet | Au moins un secret détecté |
 | `build-test` | 3 à 8 | Audit NuGet, analyseurs Roslyn, xUnit, Testcontainers, Reqnroll, Coverlet, SonarScanner 12.2 | CVE dans une dépendance ; avertissement de compilation ; test rouge ; couverture < 80 % ; quality gate SonarQube Cloud |
-| `codeql` | 8 (complément) | CodeQL (C#, workflows GitHub Actions), requêtes *security-and-quality* | Alerte publiée dans l'onglet *Security* |
-| `iac` | 10 | Trivy 0.77 `config` (manifests, Dockerfiles) | Constat critique ou haut |
-| `images` | 9 à 11 | Docker, Trivy 0.77 `image`, SBOM CycloneDX, GHCR | CVE critique ou haute **avec correctif disponible** |
-| `dast` | 13 | OWASP ZAP 2.17.1, scan d'API guidé par OpenAPI et authentifié | Alerte de risque élevé (High) |
+| `codeql` | 8b | CodeQL (C#, workflows GitHub Actions), requêtes *security-and-quality* | Alerte publiée dans l'onglet *Security* |
+| `iac` | 10a | Trivy 0.77 `config` (manifests, Dockerfiles) | Constat critique ou haut |
+| `images` | 9 à 11 | Docker, Trivy 0.77 `image` (+ VEX OpenVEX pour Keycloak), SBOM CycloneDX ; sur `main` : GHCR, cosign (sans clé, OIDC GitHub) | CVE critique ou haute **avec correctif disponible** ; échec du push ou de la signature |
+| `dast` | 12-13 | OWASP ZAP 2.17.1, scan d'API guidé par OpenAPI et authentifié | Alerte de risque élevé (High) |
 
 Résultats publiés :
+- les workflows `nightly.yml` (jobs `dependencies`, `images`, `recette-probes`) et `security-review.yml` (job `issue`) complètent la chaîne (étapes N et T) ;
 - tous les constats de sécurité (Gitleaks, CodeQL, Trivy) arrivent au format SARIF dans l'onglet ***Security*** du dépôt (gratuit pour un dépôt public) ;
 - la couverture, les SBOM et les rapports ZAP sont des artefacts du job, avec une synthèse dans le résumé du job.
 
@@ -236,3 +275,26 @@ L'analyse SonarQube Cloud est déjà écrite dans `ci.yml`, mais elle ne s'exéc
 3. Rendre les jobs obligatoires dans la protection de la branche `main` (*Require status checks to pass*).
 
 Les mesures de l'indicateur 2 ont été obtenues avec la même configuration sur un serveur SonarQube Community local (`sonarqube:26.12.0-community`).
+
+## 2.6 Conformité de la chaîne au processus décrit
+
+Bilan au 20/12/2026, étape par étape (numéros du § 2.3) :
+
+| Étapes | État | Commentaire |
+|---|---|---|
+| 1 à 13, N, T | **Implémentées** et exécutées sur GitHub Actions | Chaque job est bloquant. Seules exceptions : SonarQube Cloud attend les identifiants du dépôt (§ 2.5), et ses mesures ont été faites avec un serveur local |
+| 14, 15, 15b | **Scripts versionnés, lancés à la main** | Le cluster du POC est un Minikube sur le poste du lead dev : un runner hébergé par GitHub ne peut pas l'atteindre. Les scripts font les mêmes vérifications qu'une étape de CI (arrêt au premier écart, code de sortie) |
+| 15 en nocturne | **Prêt, inactif** | Job `recette-probes` de `nightly.yml`, sur un runner auto-hébergé dans la recette ; s'active en définissant `RECETTE_ENABLED`. Aucun kubeconfig n'est stocké dans GitHub |
+| 16 | **Cible** | Production AKS, hors périmètre des consignes |
+
+Écarts de méthode, propres à un POC écrit par une seule personne :
+- **pas de pull request ni de revue par un pair** : les commits arrivent directement sur `main`, mais la même
+  CI tourne à chaque push, et les mises à jour de Dependabot passent, elles, par une PR ;
+- **protection de branche et `CODEOWNERS`** : à activer à l'arrivée des développeurs, avec les jobs du
+  § 2.5 comme vérifications obligatoires ;
+- **E2E sur kind remplacé** : la phase 1 prévoyait un cluster kind éphémère dans la CI. Le DAST a été placé sur
+  Docker Compose (§ 2.5, *Choix de mise en œuvre*), et le parcours de bout en bout sur Kubernetes est fait par
+  `smoke-test.sh` sur Minikube.
+
+La cible reste celle du § 2.3. L'automatisation des étapes 14 et 15 ne demande que l'environnement de recette et
+son runner : les scripts existent déjà et renvoient un code d'erreur au premier écart.

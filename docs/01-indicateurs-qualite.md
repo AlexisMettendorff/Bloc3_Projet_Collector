@@ -22,9 +22,11 @@ Seules les caractéristiques **prioritaires pour la v1** sont instrumentées par
 
 ## 1.2 Les quatre indicateurs retenus
 
-Chaque indicateur est **mesuré automatiquement dans la chaîne CI/CD**, possède un **seuil bloquant** (quality gate)
-et une **tendance suivie à chaque sprint**. Un indicateur sans mesure automatique n'est pas retenu :
-il ne serait pas suivi dans la durée.
+Chaque indicateur est **mesuré par un outil versionné dans le dépôt**, possède un **seuil bloquant** (quality gate)
+et une **tendance suivie à chaque sprint**. Un indicateur sans mesure outillée n'est pas retenu :
+il ne serait pas suivi dans la durée. Les indicateurs 1 à 3 sont mesurés par la CI à chaque push ; l'indicateur 4
+l'est par des scripts k6 lancés dans le cluster, à automatiser avec l'environnement de recette
+([02 § 2.6](02-devsecops-cicd.md#26-conformité-de-la-chaîne-au-processus-décrit)).
 
 ### Indicateur 1 — Couverture et réussite des tests (adéquation fonctionnelle, fiabilité, maintenabilité/testabilité)
 
@@ -55,9 +57,9 @@ il ne serait pas suivi dans la durée.
 | | |
 |---|---|
 | **Définition** | (a) Nombre de vulnérabilités **ouvertes**, par sévérité (CVSS), toutes sources confondues ; (b) délai moyen de correction (*MTTR vulnérabilité*) |
-| **Sources** | SAST (SonarQube Cloud), SCA (audit NuGet, Dependabot), scan d'image et d'IaC (Trivy), secrets (Gitleaks), DAST (OWASP ZAP baseline) |
+| **Sources** | SAST (SonarQube Cloud), SCA (audit NuGet, Dependabot), scan d'image et d'IaC (Trivy), secrets (Gitleaks), DAST (OWASP ZAP, scan d'API authentifié) ; SAST complémentaire (CodeQL) |
 | **Seuils** | **0 vulnérabilité critique ou haute** dans un artefact déployé (bloquant) ; 0 secret détecté (bloquant) ; MTTR **≤ 7 jours** pour une critique ou haute, ≤ 30 jours pour une moyenne ; *security hotspots* 100 % revus |
-| **Fréquence** | Chaque PR (SAST, SCA, secrets), chaque build d'image (Trivy), chaque déploiement en staging (ZAP), scan quotidien planifié (nouvelles CVE sur du code inchangé) |
+| **Fréquence** | Chaque PR (SAST, SCA, secrets), chaque build d'image (Trivy), chaque PR sur un environnement éphémère (ZAP), scan quotidien planifié (nouvelles CVE sur du code inchangé) |
 
 **Effet sur la dette technique** : la **dette de sécurité** (dépendances obsolètes, CVE non corrigées) est la plus coûteuse : elle grossit sans qu'on touche au code, car de nouvelles CVE sont publiées chaque jour. Le scan quotidien et le MTTR obligent à maintenir les dépendances à jour en continu (petites montées de version fréquentes, via Dependabot) plutôt qu'une grosse migration risquée tous les ans.
 
@@ -69,7 +71,7 @@ il ne serait pas suivi dans la durée.
 | **Charge de référence** | 100 utilisateurs virtuels simultanés, montée progressive sur 2 min, plateau de 5 min : 80 % de lectures (consultation du catalogue), 20 % d'écritures (création d'article, changement de prix) |
 | **Outils** | k6 (scénarios versionnés, seuils *pass/fail*), Prometheus + Grafana (métriques OpenTelemetry), Kubernetes HPA |
 | **Seuils** | p95 lecture catalogue **< 300 ms** ; p95 écriture **< 500 ms** ; taux d'erreur **< 1 %** ; disponibilité **≥ 99,5 %** par mois (soit environ 3 h 39 d'indisponibilité tolérée) ; l'HPA ajoute des replicas avant la saturation (CPU > 70 %) |
-| **Fréquence** | Test de *smoke* de performance à chaque déploiement en staging ; test de charge complet avant chaque release et en démonstration ; disponibilité mesurée en continu |
+| **Fréquence** | Test de charge avant chaque release et après un changement d'infrastructure ; *smoke* de performance à chaque déploiement en recette (cible) ; disponibilité mesurée en continu en production |
 
 **Effet sur la dette technique** : les régressions de performance (requêtes N+1, index manquants, appels synchrones bloquants) restent invisibles en test unitaire et s'accumulent jusqu'à l'incident en production. Des seuils k6 versionnés avec le code et comparés d'une release à l'autre permettent d'identifier **quelle livraison** a dégradé la latence, tant que la correction est encore localisée. C'est aussi le principal intrant de l'analyse de sécurité de la phase 3 (résistance à un déni de service).
 
@@ -95,6 +97,26 @@ il ne serait pas suivi dans la durée.
 ## 1.5 Mesures effectuées sur le POC
 
 > Section complétée après exécution de la pipeline et des tests de charge (critère 6 : les mesures doivent mettre en évidence des axes d'amélioration).
+
+### État au 20/12/2026
+
+Une ligne par indicateur, dernière mesure. L'historique complet, avec les mesures corrigées et ce que chacune a
+appris, suit ce tableau.
+
+| Indicateur | Dernière mesure | Seuil | Statut | Principal axe d'amélioration |
+|---|---|---|---|---|
+| 1a. Couverture (200 tests) | **92,4 % des lignes, 85,3 % des branches** | ≥ 80 % | ✅ | `AuthExtensions` (69 %) et `PriceChangedConsumer` (78 %) : chemins propres au cluster et erreurs AMQP, à couvrir par des tests d'intégration ciblés |
+| 1b. Critères d'acceptation | **36/36 scénarios** Gherkin (US-01 à US-07) | 100 % | ✅ | Une attente fixe d'une seconde (doublon de message) reste un point de fragilité |
+| 2. Dette technique | Note **A**, 0 min de dette, duplication **0,0 %** | A, < 3 % | ✅ | Mesure faite sur un serveur SonarQube local : activer SonarQube Cloud dans la CI pour en suivre la tendance |
+| 3a. Vulnérabilités | **0** critique ou haute corrigeable (dépendances, images, IaC) ; **0** secret ; **0** alerte ZAP High ; 3 CVE Keycloak sans correctif, classées non exploitables (VEX) | 0 critique/haute | ✅ | Mettre à jour Keycloak dès la publication du correctif |
+| 3b. Audit de sécurité | **0 écart sur 28** contrôles ; **0** constat ouvert sur 13 | 0 critique ni élevé | ✅ | Test d'intrusion externe ([09](09-test-intrusion-cahier-des-charges.md)) |
+| 3c. MTTR des vulnérabilités | **Non mesuré** : aucune vulnérabilité corrigeable n'est apparue depuis la mise en place du scan | ≤ 7 j (critique, haute) | — | Calculable à partir des alertes de l'onglet *Security* dès la première CVE |
+| 4a. p95 lecture | **3,7 ms** à 130 req/s | < 300 ms | ✅ | Requête CPU de l'HPA sous-dimensionnée |
+| 4b. p95 écriture | **8,8 à 11,7 ms** à 40 itérations/s | < 500 ms | ✅ | Charge de référence (100 utilisateurs) à mesurer en recette |
+| 4c. Taux d'erreur sous charge | **0 %** (lecture et mixte) | < 1 % | ✅ | — |
+| 4d. Disponibilité | **Non mesurable** sur un POC sans trafic réel. Indicateur de substitution : 0 erreur sur 36 requêtes pendant la perte d'un Keycloak puis d'un nœud RabbitMQ | ≥ 99,5 % par mois | — | Sonde externe et SLO calculé dans Prometheus en recette |
+
+### Historique des mesures
 
 | Indicateur | Mesure | Seuil | Statut | Axe d'amélioration identifié |
 |---|---|---|---|---|

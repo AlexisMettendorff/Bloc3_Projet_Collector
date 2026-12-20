@@ -65,7 +65,19 @@ dotnet reportgenerator "-reports:TestResults/**/coverage.cobertura.xml" "-target
 ```powershell
 minikube start -p collector-sandbox --driver=docker --cni=calico --cpus=4 --memory=6144 --addons=metrics-server
 ./deploy/k8s/deploy.ps1 -BuildImages      # plateforme, observabilité, données, Keycloak, migrations, services
-./load-tests/run-load-test.ps1            # test de charge k6 + suivi de l'autoscaling
+                                          # -KeycloakReplicas 1 sur un poste à moins de 8 Go libres
+./load-tests/run-load-test.ps1            # test de charge k6 (lecture) + suivi de l'autoscaling
+```
+
+Vérifications et exploitation (bash ou Git Bash) :
+
+```bash
+deploy/k8s/platform/encrypt-secrets.sh    # une fois par cluster : Secrets chiffrés dans etcd
+deploy/audit/smoke-test.sh                # parcours de bout en bout (--failover : sous panne)
+deploy/audit/run-probes.sh                # 28 contrôles de sécurité, code de sortie 1 au premier écart
+load-tests/run-write-test.sh 40           # scénario mixte 80/20 avec écritures authentifiées
+deploy/k8s/backup/restore-test.sh         # restauration chronométrée (RPO, RTO)
+deploy/k8s/rotate-credentials.sh catalog db   # rotation d'un mot de passe sans redémarrage
 ```
 
 Détails, accès (Traefik, Grafana, Jaeger) et écarts avec la production : [deploy/k8s/README.md](deploy/k8s/README.md).
@@ -75,9 +87,10 @@ Mesures : [docs/07-deploiement-montee-en-charge.md](docs/07-deploiement-montee-e
 
 | Workflow | Déclencheur | Contrôles bloquants |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | Push et pull request | Secrets (Gitleaks, historique complet) ; build et tests, couverture ≥ 80 %, quality gate SonarQube Cloud ; CodeQL (C# et workflows) ; Trivy sur les manifests et Dockerfiles ; Trivy sur les 3 images (critique/haute corrigeable) + SBOM CycloneDX ; DAST OWASP ZAP authentifié sur les 2 API. Push des images vers GHCR sur `main` uniquement |
-| [`nightly.yml`](.github/workflows/nightly.yml) | Chaque nuit | Nouvelles CVE dans les dépendances NuGet et les images reconstruites |
+| [`ci.yml`](.github/workflows/ci.yml) | Push et pull request | Secrets (Gitleaks, historique complet) ; build et tests, couverture ≥ 80 %, quality gate SonarQube Cloud ; CodeQL (C# et workflows) ; Trivy sur les manifests et Dockerfiles ; Trivy sur les 3 images (critique/haute corrigeable) + SBOM CycloneDX ; DAST OWASP ZAP authentifié sur les 2 API. Sur `main` uniquement : push des images vers GHCR, signature cosign sans clé et attestation du SBOM |
+| [`nightly.yml`](.github/workflows/nightly.yml) | Chaque nuit | Nouvelles CVE dans les dépendances NuGet et les images reconstruites ; sondes sur la recette (job inactif tant qu'elle n'existe pas) |
 | [`dependabot.yml`](.github/dependabot.yml) | Chaque lundi | Mises à jour groupées NuGet, images de base, actions GitHub (épinglées par SHA) |
+| [`security-review.yml`](.github/workflows/security-review.yml) | Chaque trimestre | Ouvre l'issue de revue de sécurité avec sa [liste de contrôle](.github/security-review-checklist.md) |
 
 Les mêmes contrôles tournent en local :
 
@@ -86,7 +99,7 @@ pre-commit install                      # Gitleaks + dotnet format avant chaque 
 deploy/ci/run-dast.sh zap-reports       # DAST : pile Docker Compose éphémère + ZAP (bash ou Git Bash)
 ```
 
-Activation de SonarQube Cloud (secret `SONAR_TOKEN`, variables `SONAR_ORGANIZATION` et `SONAR_PROJECT_KEY`), portes et exceptions justifiées : [docs/02-devsecops-cicd.md § 2.5](docs/02-devsecops-cicd.md). Mesures : [docs/01-indicateurs-qualite.md § 1.5](docs/01-indicateurs-qualite.md).
+Activation de SonarQube Cloud (secret `SONAR_TOKEN`, variables `SONAR_ORGANIZATION` et `SONAR_PROJECT_KEY`), portes et exceptions justifiées : [docs/02-devsecops-cicd.md § 2.5](docs/02-devsecops-cicd.md). Conformité de la chaîne au processus décrit : [§ 2.6](docs/02-devsecops-cicd.md#26-conformité-de-la-chaîne-au-processus-décrit). Mesures : [docs/01-indicateurs-qualite.md § 1.5](docs/01-indicateurs-qualite.md#15-mesures-effectuées-sur-le-poc).
 
 ## Structure
 
@@ -104,8 +117,8 @@ src/
     Messaging/                      Consommateur ItemPriceChanged (idempotent)
 tests/                              Tests unitaires, d'intégration, d'acceptation + infrastructure partagée
 deploy/                             Keycloak (realm, image), RabbitMQ (topologie), environnement local, Kubernetes, DAST (ci/), sondes d'audit (audit/)
-.github/                            Workflows CI et nocturne, Dependabot
+.github/                            Workflows CI, nocturne et revue trimestrielle, Dependabot
 sandbox/                            Expérimentation des plateformes (voir docs/06)
 load-tests/                         Tests de charge k6 et leur exécution dans le cluster
-docs/                               Livrables (processus, architecture, expérimentation, remédiation)
+docs/                               Livrables (processus, architecture, expérimentation, remédiation, démonstration) : voir docs/README.md
 ```

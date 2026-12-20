@@ -10,7 +10,7 @@
 | **Communication asynchrone par événements** | Les services publient des faits métier (`ItemPriceChanged`) sur un broker ; les consommateurs s'abonnent sans que le producteur les connaisse | Ajout de fonctionnalités sans modifier l'existant (enchères, anti-fraude, analyse des ventes) |
 | **Intégration découplée des systèmes tiers** | L'anti-fraude consomme sa propre file ; un adaptateur (*anti-corruption layer*) traduit l'événement vers l'API de l'outil choisi | Outil anti-fraude interne ou acheté (EF-10) |
 | **Sécurité en profondeur** | TLS en entrée, jeton OIDC vérifié par chaque service, autorisation par rôle et par propriétaire, isolation réseau, moindre privilège sur les bases | Transactions financières, RGPD |
-| **Conçu pour Kubernetes** (*twelve-factor*) | Services sans état, configuration par variables d'environnement, sondes de santé, logs sur la sortie standard | Disponibilité, montée en charge horizontale |
+| **Conçu pour Kubernetes** (*twelve-factor*) | Services sans état, configuration par variables d'environnement (identifiants en fichiers montés), sondes de santé, logs sur la sortie standard | Disponibilité, montée en charge horizontale |
 | **Observabilité native** | OpenTelemetry dans chaque service (métriques, traces) | Indicateur 4, diagnostic |
 
 ### Pourquoi des microservices plutôt qu'un monolithe modulaire
@@ -21,7 +21,7 @@ Un monolithe modulaire serait plus simple à exploiter pour une équipe de 6 per
 2. **Intégrations tierces imposées** : anti-fraude, paiement et publicité sont externes ou incertains ; les isoler derrière des événements protège le cœur métier.
 3. **Feuille de route** : enchères et ventes en live sont des domaines à fort trafic temps réel, qu'on doit pouvoir ajouter comme nouveaux services.
 
-Garde-fou contre la complexité : **pas de nouveau service sans contexte métier distinct**, et un socle commun (pipeline, chart Helm, configuration OpenTelemetry) réutilisé par tous les services.
+Garde-fou contre la complexité : **pas de nouveau service sans contexte métier distinct**, et un socle commun (pipeline CI, manifests Kubernetes, `Collector.ServiceDefaults` : OpenTelemetry, authentification, TLS, secrets) réutilisé par tous les services.
 
 ## 5.2 Vue d'ensemble (architecture cible)
 
@@ -68,69 +68,92 @@ Dans le POC, seuls **Catalog**, **Notifications**, **RabbitMQ**, **Keycloak** et
 
 ## 5.3 Architecture technique du POC sur Kubernetes
 
+Topologie relevée sur le cluster le 20/12/2026 (images `0.2.6`). Toutes les flèches pleines sont chiffrées en TLS
+et vérifiées par l'AC interne, sauf Ingress → API (HTTP dans le cluster, voir plus bas). Chaque flux est ouvert
+explicitement par une NetworkPolicy ; tout le reste est refusé, en entrée comme en sortie.
+
 ```mermaid
 flowchart TB
-    user(["Client HTTP<br/>Scalar, k6, curl"])
+    user(["Client<br/>Scalar, curl, k6"])
 
-    subgraph K8S["Cluster Kubernetes : Minikube, CNI Calico"]
+    subgraph K8S["Cluster Kubernetes 1.35 : Minikube, CNI Calico, Secrets chiffrés dans etcd"]
         direction TB
 
-        subgraph NSI["namespace ingress"]
-            traefik["Traefik Ingress Controller<br/>TLS 1.2+, HSTS, rate limiting"]
-            cm["cert-manager<br/>certificats TLS"]
+        subgraph NSI["ns ingress"]
+            traefik["Traefik 3<br/>TLS ≥ 1.2, HSTS, rate limiting<br/>collector.local, auth.collector.local"]
         end
 
-        subgraph NSA["namespace collector"]
-            catalog["Catalog API<br/>ASP.NET Core 10<br/>2 à 5 replicas, HPA"]
-            notif["Notifications API + consommateur<br/>ASP.NET Core 10<br/>2 replicas"]
+        subgraph NSC["ns cert-manager"]
+            cm["cert-manager<br/>AC interne « Collector Sandbox CA »"]
         end
 
-        subgraph NSD["namespace data"]
-            pg[("PostgreSQL 18<br/>CloudNativePG<br/>bases : catalog,<br/>notifications, keycloak")]
-            rmq[["RabbitMQ 4<br/>Cluster Operator<br/>exchange catalog.events"]]
+        subgraph NSA["ns collector : PSA restricted, admission des images"]
+            catalog["catalog-api<br/>2 à 5 réplicas, HPA, PDB<br/>outbox"]
+            notif["notifications-api + consommateur<br/>2 à 4 réplicas, HPA, PDB"]
+            mig["Jobs de migration<br/>EF Core"]
         end
 
-        subgraph NSS["namespace identity"]
-            kc["Keycloak 26<br/>realm collector<br/>rôles buyer, seller, admin"]
+        subgraph NSK["ns identity : PSA restricted"]
+            kc["Keycloak 26<br/>HTTPS 8443, realm collector<br/>2 réplicas (1 en bac à sable)"]
         end
 
-        subgraph NSO["namespace observability"]
-            otel["OpenTelemetry Collector"]
-            prom["Prometheus"]
+        subgraph NSD["ns data"]
+            pg[("PostgreSQL 18, CloudNativePG<br/>primaire + réplica synchrone<br/>bases catalog, notifications, keycloak")]
+        end
+
+        subgraph NSM["ns messaging"]
+            rmq[["RabbitMQ 4.3, 3 nœuds<br/>files quorum, DLX<br/>AMQPS 5671"]]
+        end
+
+        subgraph NSB["ns backup"]
+            s3[("Versity Gateway (S3)<br/>WAL + sauvegarde quotidienne")]
+        end
+
+        subgraph NSO["ns observability"]
+            otel["OTel Collector"]
+            prom["Prometheus + Alertmanager"]
             graf["Grafana"]
             jaeger["Jaeger"]
         end
+
+        ops["Opérateurs<br/>cnpg-system, rabbitmq-system"]
     end
 
     user -- "HTTPS 443" --> traefik
-    cm -. "émet le certificat" .-> traefik
     traefik -- "HTTP 8080<br/>/api/items, /api/categories" --> catalog
     traefik -- "HTTP 8080<br/>/api/subscriptions, /api/me" --> notif
-    traefik -- "HTTP 8080<br/>/auth" --> kc
-    catalog -- "TCP 5432<br/>user catalog_app" --> pg
-    notif -- "TCP 5432<br/>user notifications_app" --> pg
-    kc -- "TCP 5432" --> pg
-    catalog -- "AMQP 5672<br/>publie item.price-changed" --> rmq
-    rmq -- "AMQP 5672<br/>file notifications.item-price-changed" --> notif
-    catalog & notif -. "JWKS : clés publiques" .-> kc
-    catalog & notif -- "OTLP 4317" --> otel
-    otel --> prom & jaeger
-    prom --> graf
+    traefik -- "HTTPS 8443<br/>/realms/collector, /resources" --> kc
+    catalog -- "5432 VerifyFull<br/>rôle catalog_app" --> pg
+    notif -- "5432 VerifyFull<br/>rôle notifications_app" --> pg
+    mig -- "5432 VerifyFull" --> pg
+    kc -- "5432 VerifyFull" --> pg
+    catalog -- "AMQPS 5671<br/>publie item.price-changed" --> rmq
+    rmq -- "AMQPS 5671<br/>notifications.item-price-changed" --> notif
+    catalog & notif -- "HTTPS 8443<br/>JWKS" --> kc
+    pg -- "HTTPS : archivage WAL" --> s3
+    catalog & notif -. "OTLP 4317" .-> otel
+    otel -.-> prom & jaeger
+    prom -.-> graf
+    cm -. "certificats TLS" .-> traefik & kc & pg & rmq & s3
+    ops -. "réconcilie" .-> pg & rmq
 ```
 
 ### Zones de confiance et contrôles
 
 | Frontière | Contrôle | Mise en œuvre POC |
 |---|---|---|
-| Internet → cluster | Chiffrement TLS, en-têtes de sécurité, limitation de débit | Ingress Traefik + certificat cert-manager (CA auto-signée en staging, Let's Encrypt en production) ; middleware `rateLimit` ; HSTS |
-| Ingress → services | Authentification : jeton JWT signé par Keycloak, vérifié **par chaque service** (signature RS256, émetteur, audience, expiration) | `Microsoft.AspNetCore.Authentication.JwtBearer`, clés publiques récupérées sur le JWKS de Keycloak |
+| Internet → cluster | Chiffrement TLS, en-têtes de sécurité, limitation de débit | Ingress Traefik + certificat cert-manager (AC interne en bac à sable, Let's Encrypt en production) ; middleware `rateLimit` (par IP) ; HSTS ; seules les routes publiques sont exposées (pas la console d'administration Keycloak) |
+| Ingress → services | Authentification : jeton JWT signé par Keycloak, vérifié **par chaque service** (signature RS256, émetteur, audience, expiration) | `Microsoft.AspNetCore.Authentication.JwtBearer`, clés publiques lues en HTTPS sur le JWKS de Keycloak (`RequireHttpsMetadata=true`) ; limite d'écritures par utilisateur (429) |
 | Dans le service | Autorisation par rôle (`seller`, `buyer`, `admin`) **et** par propriété (seul le vendeur propriétaire modifie son article) | Politiques d'autorisation ASP.NET Core + contrôle métier |
-| Service → service | Isolation réseau : chaque flux est explicitement autorisé, tout le reste est refusé | **NetworkPolicies** (*default deny*), d'où le CNI **Calico** (le CNI par défaut de Minikube ne les applique pas) |
-| Service → données | Moindre privilège : un utilisateur PostgreSQL et un *vhost*/utilisateur RabbitMQ par service, sans droit d'administration | Rôles CloudNativePG ; utilisateurs RabbitMQ par service |
-| Secrets | Aucun secret dans Git ni dans l'image | Secrets Kubernetes générés par les opérateurs (cible : Azure Key Vault + External Secrets Operator) |
-| Conteneurs | Surface d'attaque minimale | Images .NET *chiseled* (sans shell ni gestionnaire de paquets), utilisateur non-root, `readOnlyRootFilesystem`, *requests/limits* CPU/mémoire |
+| Service → service | Isolation réseau : chaque flux est explicitement autorisé, en entrée **et** en sortie ; tout le reste est refusé | 31 **NetworkPolicies** (*default deny*, DNS seul autorisé en sortie), filtrées par namespace et par rôle de pod, d'où le CNI **Calico** (le CNI par défaut de Minikube ne les applique pas) |
+| Service → données | Chiffrement vérifié et moindre privilège : un utilisateur PostgreSQL et un utilisateur RabbitMQ par service, sans droit d'administration ni `configure` | PostgreSQL en `VerifyFull`, AMQPS 5671 seul joignable, AC interne unique ; rôles gérés par CloudNativePG ; utilisateurs et permissions par le Topology Operator |
+| Secrets | Aucun secret dans Git ni dans l'image ; secrets illisibles hors du pod qui les utilise | Mots de passe aléatoires générés par `deploy.ps1` ; Secrets **chiffrés dans etcd** ; identifiants des API **montés en fichiers** et relus à chaque connexion, rotation sans redémarrage (cible : Azure Key Vault + External Secrets Operator) |
+| Conteneurs | Surface d'attaque minimale, provenance contrôlée | Images .NET *chiseled* (sans shell ni gestionnaire de paquets), Pod Security Admission `restricted` (non-root, `readOnlyRootFilesystem`, capabilities supprimées), *requests/limits* ; **politique d'admission** : seules les images du projet sont acceptées ; images signées par cosign dans la CI |
+| Données → sauvegarde | Récupération après suppression, corruption ou rançongiciel | Archivage continu des WAL et sauvegarde quotidienne vers un stockage S3 isolé (namespace `backup`), restauration testée (RPO 0 s, RTO 90 s) |
 
-Le trafic interne entre l'Ingress et les services est en HTTP dans le POC : le **mTLS interne** (service mesh) est une recommandation du plan de remédiation.
+Seul le trafic entre l'Ingress et les API reste en HTTP dans le cluster : il ne transporte que des requêtes déjà
+authentifiées par jeton, et seul Traefik peut joindre les API (NetworkPolicy). Le **mTLS** généralisé (maillage de
+services) est l'étape suivante du plan de remédiation ([08 § 8.6](08-audit-securite-remediation.md), R-06).
 
 ## 5.4 Choix techniques
 
@@ -138,14 +161,14 @@ Le trafic interne entre l'Ingress et les services est en HTTP dans le POC : le *
 |---|---|---|---|---|
 | Framework applicatif | **ASP.NET Core** (minimal APIs) | .NET 10 LTS | Support jusqu'en novembre 2028 ; performances ; écosystème Microsoft de l'entreprise ; compétences de l'équipe | Java/Spring Boot (équipe .NET) ; .NET 11 (support court, STS) |
 | Base de données | **PostgreSQL** | 18 | Relationnel adapté aux transactions (commandes, paiements) ; JSONB pour les attributs variables selon la catégorie ; open source | SQL Server (licence) ; MongoDB (pas de transactions multi-documents simples pour le financier) |
-| Opérateur PostgreSQL | **CloudNativePG** | 1.x | Opérateur CNCF : réplication, bascule automatique, sauvegardes, gestion des rôles | Charts Bitnami (catalogue d'images devenu payant en 2025) |
+| Opérateur PostgreSQL | **CloudNativePG** | 1.31 | Opérateur CNCF : réplication, bascule automatique, sauvegardes, gestion des rôles | Charts Bitnami (catalogue d'images devenu payant en 2025) |
 | Accès aux données | **EF Core** + Npgsql | 10 | Migrations versionnées, requêtes paramétrées (protection contre l'injection SQL) | Dapper (plus de code manuel, pas de migrations) |
 | Broker de messages | **RabbitMQ** (AMQP 0-9-1) | 4.x | Routage par *topic exchange* (un événement, N files) ; acquittements, files durables, *dead-letter* ; opérateur Kubernetes officiel ; adapté au volume de la v1 | Kafka (surdimensionné pour la v1 : exploitation lourde, utile plutôt pour la v2 si analyse de parcours) ; Azure Service Bus (dépendance cloud dès le POC) |
 | Client RabbitMQ | **RabbitMQ.Client** + *outbox* transactionnelle développée | 7.x | Garantit qu'un changement de prix enregistré produit toujours son événement (US-07) | MassTransit (licence commerciale depuis la v9) |
 | Serveur d'autorisation | **Keycloak** | 26.x | OIDC/OAuth 2, rôles, MFA, fédération (Entra ID possible) ; open source, auto-hébergeable (données en France) | Entra External ID (dépendance cloud, coût par utilisateur actif) ; Duende IdentityServer (licence commerciale) |
-| Orchestrateur | **Kubernetes** : Minikube (staging), AKS (cible) | 1.3x | Montée en charge (HPA), auto-réparation, *rolling updates*, portabilité vers tout cloud | Docker Compose (pas d'auto-scaling ni d'auto-réparation) |
+| Orchestrateur | **Kubernetes** : Minikube (staging), AKS (cible) | 1.35 | Montée en charge (HPA), auto-réparation, *rolling updates*, portabilité vers tout cloud | Docker Compose (pas d'auto-scaling ni d'auto-réparation) |
 | Ingress | **Traefik** | 3.x | Ingress et Gateway API, middlewares de limitation de débit et d'en-têtes de sécurité | **Ingress NGINX** (projet Kubernetes retiré en mars 2026, plus de correctifs de sécurité) |
-| Certificats | **cert-manager** | 1.x | Émission et renouvellement automatiques des certificats TLS | Certificats manuels (expiration, erreurs) |
+| Certificats | **cert-manager** | 1.22 | Émission et renouvellement automatiques des certificats TLS | Certificats manuels (expiration, erreurs) |
 | Observabilité | **OpenTelemetry** → Collector → **Prometheus** + **Grafana** (métriques), **Jaeger** (traces) | — | Standard ouvert, indépendant du fournisseur ; traces distribuées à travers RabbitMQ | Application Insights (dépendance Azure dès le POC) |
 | Documentation d'API | OpenAPI + **Scalar** | — | Contrat d'API testable depuis le navigateur pendant la démonstration | Swashbuckle (n'est plus le choix par défaut depuis .NET 9) |
 
@@ -222,5 +245,6 @@ Montants stockés en `numeric(10,2)` (jamais en flottant) ; identifiants en UUID
 | Événements partagés | `src/Collector.Contracts` |
 | Service Catalog | `src/Collector.Catalog.Api` |
 | Service Notifications | `src/Collector.Notifications.Api` |
-| Manifests Kubernetes | `deploy/k8s` |
+| Manifests Kubernetes, script de déploiement | `deploy/k8s` |
+| Sondes de sécurité, parcours de bout en bout | `deploy/audit` |
 | Tests de charge | `load-tests` |
