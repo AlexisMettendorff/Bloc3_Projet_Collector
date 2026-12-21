@@ -1,0 +1,101 @@
+# Scan de sécurité planifié (docs/02 § 2.3, « Planifié chaque nuit ») : de nouvelles CVE sont publiées chaque jour,
+# y compris pour du code qui n'a pas changé. Ce workflow les détecte sans attendre la prochaine pull request.
+name: Scan nocturne
+
+on:
+  schedule:
+    - cron: "0 3 * * *" # 03:00 UTC
+  workflow_dispatch:
+
+permissions:
+  contents: read
+
+env:
+  DOTNET_NOLOGO: true
+  TRIVY_IMAGE: aquasec/trivy:0.77.0
+
+jobs:
+  dependencies:
+    name: Dépendances NuGet
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      - uses: actions/setup-dotnet@0f4a354dd5547a28c70b7853dbd95d5b67886e73 # v6.1.0
+        with:
+          global-json-file: global.json
+
+      # La restauration échoue déjà si une dépendance est vulnérable (NuGetAudit en erreur) ;
+      # la liste détaillée est publiée dans le résumé du job.
+      - name: Paquets vulnérables (directs et transitifs)
+        run: |
+          set +e
+          dotnet restore Collector.slnx
+          restore=$?
+          set -e
+          dotnet list Collector.slnx package --vulnerable --include-transitive | tee vulnerable.txt
+          { echo '```'; cat vulnerable.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+          if [ "$restore" -ne 0 ] || grep -q '^\s*>' vulnerable.txt; then
+            echo "::error::Dépendance vulnérable détectée"; exit 1
+          fi
+
+  images:
+    name: Image ${{ matrix.image.name }}
+    runs-on: ubuntu-latest
+    permissions:
+      contents: read
+      security-events: write
+    strategy:
+      fail-fast: false
+      matrix:
+        image:
+          - { name: catalog-api, dockerfile: src/Collector.Catalog.Api/Dockerfile, context: . }
+          - { name: notifications-api, dockerfile: src/Collector.Notifications.Api/Dockerfile, context: . }
+          - { name: keycloak, dockerfile: deploy/keycloak/Dockerfile, context: deploy/keycloak, vex: deploy/keycloak/keycloak.openvex.json }
+    env:
+      VEX: ${{ matrix.image.vex }}
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Images de base épinglées par empreinte (R-09) : le scan nocturne détecte les CVE publiées depuis le dernier
+      # build ; leur correctif arrive par la pull request Dependabot qui met l'empreinte à jour
+      - name: Build
+        run: docker build --pull -f "${{ matrix.image.dockerfile }}" -t "scan/${{ matrix.image.name }}" "${{ matrix.image.context }}"
+
+      - name: Rapport de vulnérabilités
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
+          image --quiet --scanners vuln ${VEX:+--vex "/out/$VEX" --show-suppressed} --format sarif --output /out/trivy.sarif "scan/${{ matrix.image.name }}"
+
+      - uses: github/codeql-action/upload-sarif@536ab0cf61cdc964bbc218ac93b5274e7c297b2c # v4.39.7
+        with:
+          sarif_file: trivy.sarif
+          category: nightly-${{ matrix.image.name }}
+
+      - name: Porte (critique ou haute avec correctif disponible)
+        run: >
+          docker run --rm -v /var/run/docker.sock:/var/run/docker.sock -v "$PWD:/out" "$TRIVY_IMAGE"
+          image --quiet --scanners vuln ${VEX:+--vex "/out/$VEX" --show-suppressed} --severity HIGH,CRITICAL --ignore-unfixed --exit-code 1
+          "scan/${{ matrix.image.name }}"
+
+  # R-13 (docs/08) : sondes d'audit et parcours de bout en bout, chaque nuit, sur l'environnement de recette.
+  # La recette n'existe pas encore : le job est ignoré tant que la variable de dépôt RECETTE_ENABLED ne vaut
+  # pas « true ». Il tourne alors sur un runner auto-hébergé dans le réseau de la recette, qui porte son propre
+  # accès au cluster : aucun kubeconfig n'est stocké dans GitHub.
+  recette-probes:
+    name: Sondes de sécurité (recette)
+    if: vars.RECETTE_ENABLED == 'true'
+    runs-on: [self-hosted, recette]
+    timeout-minutes: 30
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+
+      # Code de sortie non nul au premier écart : le job échoue et GitHub prévient l'équipe
+      - name: Sondes d'audit
+        run: |
+          set -o pipefail
+          deploy/audit/run-probes.sh | tee probes.txt
+          { echo '```'; cat probes.txt; echo '```'; } >> "$GITHUB_STEP_SUMMARY"
+
+      - name: Parcours de bout en bout
+        run: deploy/audit/smoke-test.sh

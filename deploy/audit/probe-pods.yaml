@@ -1,0 +1,80 @@
+# Pods de sonde de l'audit :
+# - audit-probe (collector) : conteneur compromis quelconque du namespace applicatif ;
+# - audit-probe-api (collector) : API compromise, avec les labels des API (part-of: collector, component: api),
+#   donc les mêmes droits réseau qu'une API ;
+#   aucun Service ne le sélectionne (les Services sélectionnent app.kubernetes.io/name) ;
+# - audit-probe (default) : pod quelconque hors des namespaces applicatifs.
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-probe-api
+  namespace: collector
+  labels: { app.kubernetes.io/name: audit-probe-api, app.kubernetes.io/part-of: collector, app.kubernetes.io/component: api }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: probe
+      image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+        limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-probe
+  namespace: collector
+  labels: { app.kubernetes.io/name: audit-probe }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: probe
+      image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+        limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }
+---
+apiVersion: v1
+kind: Pod
+metadata:
+  name: audit-probe
+  namespace: default
+  labels: { app.kubernetes.io/name: audit-probe }
+spec:
+  automountServiceAccountToken: false
+  securityContext:
+    runAsNonRoot: true
+    runAsUser: 10002
+    runAsGroup: 10002
+    seccompProfile: { type: RuntimeDefault }
+  containers:
+    - name: probe
+      image: curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c
+      command: ["sleep", "3600"]
+      securityContext:
+        allowPrivilegeEscalation: false
+        readOnlyRootFilesystem: true
+        capabilities: { drop: [ALL] }
+      resources:
+        requests: { cpu: 10m, memory: 16Mi, ephemeral-storage: 16Mi }
+        limits: { cpu: 200m, memory: 64Mi, ephemeral-storage: 64Mi }

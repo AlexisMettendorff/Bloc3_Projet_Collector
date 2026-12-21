@@ -1,0 +1,22 @@
+# Configuration Gitleaks (CI, pre-commit) : règles par défaut + règles propres à Collector.
+# Origine : audit docs/08, constat A-01. Les mots de passe des comptes de démonstration, d'entropie faible,
+# échappaient aux règles génériques.
+title = "Collector.shop"
+
+[extend]
+useDefault = true
+
+[[rules]]
+id = "keycloak-realm-password"
+description = "Mot de passe en clair dans un export de realm Keycloak"
+regex = '''"type"\s*:\s*"password"\s*,\s*"value"\s*:\s*"([^"]+)"'''
+secretGroup = 1
+keywords = ["password"]
+
+  # Seule exception : les comptes de démonstration du realm de développement (Docker Compose, tests).
+  # Ils sont retirés du realm déployé dans le cluster par deploy.ps1 (action R-01).
+  [[rules.allowlists]]
+  description = "Comptes de démonstration, réservés au poste de développement"
+  paths = ['''^deploy/keycloak/collector-realm\.json$''']
+  regexes = ['''^[a-z]+-dev-password$''']
+  condition = "AND"

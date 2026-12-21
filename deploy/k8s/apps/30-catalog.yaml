@@ -1,0 +1,162 @@
+# Service Catalog : 2 à 5 réplicas (HPA sur le CPU), sans état (toutes les données sont dans PostgreSQL).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: catalog-api
+  namespace: collector
+automountServiceAccountToken: false
+---
+# Configuration non sensible ; les secrets (base, AMQP) sont injectés depuis des Secrets
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: catalog-api-config
+  namespace: collector
+data:
+  ASPNETCORE_ENVIRONMENT: Production
+  Auth__Authority: https://auth.collector.local/realms/collector
+  # Métadonnées OIDC et clés publiques lues en interne (canal « backchannel » de Keycloak)
+  Auth__MetadataAddress: https://keycloak.identity.svc:8443/realms/collector/.well-known/openid-configuration
+  Auth__RequireHttpsMetadata: "true"
+  # AC interne : vérifie Keycloak (HTTPS) et RabbitMQ (AMQPS) ; PostgreSQL via Root Certificate (R-06)
+  Tls__CaCertificatePath: /etc/collector/ca/ca.crt
+  Outbox__PollingInterval: "00:00:01"
+  Logging__Console__FormatterName: json
+  Logging__Console__FormatterOptions__IncludeScopes: "true"
+  OTEL_SERVICE_NAME: catalog-api
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.observability.svc:4317
+  OTEL_RESOURCE_ATTRIBUTES: service.namespace=collector
+  # GC « workstation » : plus économe en mémoire pour des pods limités à 0,5 CPU
+  DOTNET_gcServer: "0"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: catalog-api
+  namespace: collector
+spec:
+  selector: { app.kubernetes.io/name: catalog-api }
+  ports:
+    - { name: http, port: 80, targetPort: 8080 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: catalog-api
+  namespace: collector
+  labels: { app.kubernetes.io/name: catalog-api, app.kubernetes.io/part-of: collector }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: catalog-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: catalog-api, app.kubernetes.io/part-of: collector, app.kubernetes.io/component: api }
+    spec:
+      serviceAccountName: catalog-api
+      automountServiceAccountToken: false
+      # Arrêt propre : retrait du Service, fin des requêtes en cours, fermeture du canal AMQP
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
+        runAsGroup: 10001
+        fsGroup: 10001     # groupe propriétaire des fichiers de secrets (R-12)
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: collector/catalog-api:0.2.6
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: catalog-api-config }
+          env:
+            - { name: Secrets__Directory, value: /etc/collector/secrets }
+            # Connexion chiffrée et authentifiée à PostgreSQL : VerifyFull contrôle l'AC et le nom d'hôte (R-06).
+            # GSS Encryption Mode=Disable : pas de
+            # Kerberos ici ; évite une tentative de négociation GSS à chaque connexion (bibliothèque absente de l'image).
+            - name: ConnectionStrings__Catalog
+              value: "Host=pg-rw.data.svc;Port=5432;Database=catalog;SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt;GSS Encryption Mode=Disable;Maximum Pool Size=20"
+            - name: ConnectionStrings__RabbitMq
+              value: "amqps://rabbitmq.messaging.svc:5671/collector"
+            - name: K8S_POD_NAME
+              valueFrom: { fieldRef: { fieldPath: metadata.name } }
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
+            - { name: secrets, mountPath: /etc/collector/secrets, readOnly: true }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+        # AC interne (certificat public seulement), recopiée par deploy.ps1 : vérification des flux internes (R-06)
+        - name: collector-ca
+          secret: { secretName: collector-ca }
+        # R-12 : identifiants montés en fichiers (lus par SecretFiles), lisibles par le seul groupe du pod.
+        # Pas de subPath : le kubelet met les fichiers à jour quand le Secret change (rotation sans redémarrage)
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: catalog-db
+                  items: [{ key: username, path: db-username }, { key: password, path: db-password }]
+              - secret:
+                  name: catalog-amqp
+                  items: [{ key: username, path: amqp-username }, { key: password, path: amqp-password }]
+---
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: catalog-api
+  namespace: collector
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: catalog-api }
+  minReplicas: 2
+  maxReplicas: 5
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+  behavior:
+    # Montée rapide, descente prudente (évite les oscillations après un pic)
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 15 }]
+    scaleDown:
+      stabilizationWindowSeconds: 120
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: catalog-api
+  namespace: collector
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: catalog-api }

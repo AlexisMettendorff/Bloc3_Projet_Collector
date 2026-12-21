@@ -1,0 +1,16 @@
+# Contexte de build des images : uniquement le code de production et la configuration de build
+**/bin/
+**/obj/
+**/TestResults/
+**/*.user
+.git/
+.github/
+.vs/
+.vscode/
+docs/
+deploy/
+sandbox/
+load-tests/
+tests/
+**/appsettings.Development.json
+**/Properties/launchSettings.json

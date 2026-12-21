@@ -1,0 +1,68 @@
+# RabbitMQ 4.3 géré par le RabbitMQ Cluster Operator (validé en bac à sable, E3 : 3 nœuds, 0 perte).
+# 3 nœuds (R-10) : files quorum répliquées sur les 3, la perte d'un nœud ne perd ni message ni disponibilité.
+# Passer de 1 à 3 nœuds est possible sur un cluster existant ; l'inverse ne l'est pas (opérateur).
+# AMQPS (R-06) : certificat de l'AC interne ; les services se connectent en TLS sur 5671 et vérifient le
+# certificat. Le port 5672 en clair reste ouvert pour les opérateurs (API de gestion) mais aucune NetworkPolicy
+# n'y autorise un client applicatif.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: rabbitmq-tls
+  namespace: messaging
+spec:
+  secretName: rabbitmq-tls
+  issuerRef: { name: collector-ca, kind: ClusterIssuer }
+  commonName: rabbitmq.messaging.svc
+  dnsNames:
+    - rabbitmq
+    - rabbitmq.messaging
+    - rabbitmq.messaging.svc
+    - rabbitmq.messaging.svc.cluster.local
+  usages: [server auth]
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: rabbitmq
+  namespace: messaging
+spec:
+  replicas: 3
+  tls:
+    secretName: rabbitmq-tls
+  image: rabbitmq:4.3.4-management
+  resources:
+    requests: { cpu: 100m, memory: 512Mi }
+    limits: { memory: 512Mi }
+  persistence:
+    storage: 1Gi
+  rabbitmq:
+    additionalConfig: |
+      default_queue_type = quorum
+      # Les files créées avant l'ajout de nœuds sont étendues automatiquement à 3 membres
+      quorum_queue.continuous_membership_reconciliation.enabled = true
+      quorum_queue.continuous_membership_reconciliation.target_group_size = 3
+      # Métriques par file (étiquettes queue et vhost) plutôt qu'agrégées : quelques files seulement ici
+      prometheus.return_per_object_metrics = true
+  override:
+    statefulSet:
+      spec:
+        template:
+          metadata:
+            annotations:
+              # Plugin rabbitmq_prometheus (activé par l'opérateur) : profondeur des files, débits
+              prometheus.io/scrape: "true"
+              prometheus.io/port: "15692"
+---
+# Un seul nœud indisponible à la fois lors d'une maintenance : le quorum (2 sur 3) est toujours conservé
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: rabbitmq
+  namespace: messaging
+spec:
+  maxUnavailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: rabbitmq }

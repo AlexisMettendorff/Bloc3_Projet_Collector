@@ -1,0 +1,164 @@
+# PostgreSQL 18 géré par CloudNativePG (validé en bac à sable, E2) : une base et un utilisateur par service.
+# Mots de passe : Secrets générés par deploy.ps1 (jamais versionnés).
+#
+# Dimensionnement Minikube : 2 instances (primaire + réplica). Cible production : 3 instances réparties sur
+# 3 zones avec "dataDurability: required" (RPO = 0, mesuré en E2). Avec 2 instances, "preferred" évite de
+# bloquer les écritures pendant le redémarrage de l'unique réplica.
+#
+# TLS (R-06, docs/08) : certificat serveur émis par l'AC interne (cert-manager) au lieu de l'AC propre à CNPG,
+# afin que les clients le vérifient entièrement (VerifyFull : AC ET nom d'hôte) avec la même AC que les autres
+# flux internes. cert-manager le renouvelle ; le label cnpg.io/reload le fait recharger par PostgreSQL.
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: pg-server-tls
+  namespace: data
+spec:
+  secretName: pg-server-tls
+  secretTemplate:
+    labels: { cnpg.io/reload: "" }
+  issuerRef: { name: collector-ca, kind: ClusterIssuer }
+  commonName: pg-rw.data.svc
+  dnsNames:
+    - pg-rw
+    - pg-rw.data
+    - pg-rw.data.svc
+    - pg-rw.data.svc.cluster.local
+    - pg-r
+    - pg-r.data
+    - pg-r.data.svc
+    - pg-r.data.svc.cluster.local
+    - pg-ro
+    - pg-ro.data
+    - pg-ro.data.svc
+    - pg-ro.data.svc.cluster.local
+  usages: [server auth]
+  duration: 2160h
+  renewBefore: 360h
+  privateKey: { algorithm: ECDSA, size: 256, rotationPolicy: Always }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Cluster
+metadata:
+  name: pg
+  namespace: data
+spec:
+  instances: 2
+  imageName: ghcr.io/cloudnative-pg/postgresql:18.7-system-trixie
+  certificates:
+    serverTLSSecret: pg-server-tls
+    # Le secret émis par cert-manager contient aussi ca.crt, l'AC qui l'a signé
+    serverCASecret: pg-server-tls
+  # Sauvegardes (R-04, docs/08) : archivage continu des WAL + sauvegarde de base quotidienne, par le plugin
+  # Barman Cloud (l'intégration native barmanObjectStore disparaît en CloudNativePG 1.32)
+  plugins:
+    - name: barman-cloud.cloudnative-pg.io
+      isWALArchiver: true
+      parameters:
+        barmanObjectName: pg-backups
+  postgresql:
+    parameters:
+      # Borne le RPO en période creuse : un segment WAL partiel est archivé au plus tard toutes les 60 s
+      archive_timeout: "60s"
+    synchronous:
+      method: any
+      number: 1
+      dataDurability: preferred
+  affinity:
+    enablePodAntiAffinity: false
+  storage:
+    size: 1Gi
+  resources:
+    requests: { cpu: 100m, memory: 256Mi }
+    limits: { memory: 512Mi }
+  # Métriques de l'exporteur intégré (port 9187), collectées par Prometheus
+  inheritedMetadata:
+    annotations:
+      prometheus.io/scrape: "true"
+      prometheus.io/port: "9187"
+  bootstrap:
+    initdb:
+      database: catalog
+      owner: catalog_app
+      secret:
+        name: catalog-db-credentials
+  # Rôles gérés : CNPG applique le mot de passe de chaque Secret, à la création comme à chaque modification
+  # (rotation sans redémarrage, R-12 : deploy/k8s/rotate-credentials.sh)
+  managed:
+    roles:
+      # Propriétaire créé par initdb : le Secret de bootstrap ne sert qu'une fois, d'où sa déclaration ici
+      - name: catalog_app
+        ensure: present
+        login: true
+        passwordSecret:
+          name: catalog-db-credentials
+      - name: notifications_app
+        ensure: present
+        login: true
+        passwordSecret:
+          name: notifications-db-credentials
+      - name: keycloak
+        ensure: present
+        login: true
+        passwordSecret:
+          name: keycloak-db-credentials
+---
+# Destination des sauvegardes : stockage objet du namespace backup (13-backup-store.yaml), en HTTPS vérifié
+# par l'AC interne (Secret backup-store-ca recopié par deploy.ps1). Rétention : 30 jours, restauration
+# possible à n'importe quel instant de cette fenêtre (PITR).
+apiVersion: barmancloud.cnpg.io/v1
+kind: ObjectStore
+metadata:
+  name: pg-backups
+  namespace: data
+spec:
+  retentionPolicy: "30d"
+  configuration:
+    destinationPath: s3://pg-backups/
+    endpointURL: https://backup-store.backup.svc:7070
+    endpointCA: { name: backup-store-ca, key: ca.crt }
+    s3Credentials:
+      accessKeyId: { name: backup-s3, key: username }
+      secretAccessKey: { name: backup-s3, key: password }
+    wal:
+      compression: gzip
+      maxParallel: 2
+    data:
+      compression: gzip
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: ScheduledBackup
+metadata:
+  name: pg-daily
+  namespace: data
+spec:
+  schedule: "0 0 2 * * *"   # tous les jours à 02:00 (format à 6 champs, secondes en tête)
+  # Pas de sauvegarde immédiate : créée avec le cluster, elle partirait avant que le plugin y soit actif et
+  # échouerait. deploy.ps1 crée la première sauvegarde une fois l'archivage continu confirmé.
+  immediate: false
+  backupOwnerReference: self
+  cluster: { name: pg }
+  method: plugin
+  pluginConfiguration: { name: barman-cloud.cloudnative-pg.io }
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: notifications
+  namespace: data
+spec:
+  name: notifications
+  owner: notifications_app
+  cluster:
+    name: pg
+---
+apiVersion: postgresql.cnpg.io/v1
+kind: Database
+metadata:
+  name: keycloak
+  namespace: data
+spec:
+  name: keycloak
+  owner: keycloak
+  cluster:
+    name: pg

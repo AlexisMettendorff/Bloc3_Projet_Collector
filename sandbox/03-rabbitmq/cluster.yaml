@@ -1,0 +1,23 @@
+# Cluster RabbitMQ 3 nœuds géré par le RabbitMQ Cluster Operator.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: messaging
+---
+apiVersion: rabbitmq.com/v1beta1
+kind: RabbitmqCluster
+metadata:
+  name: rmq
+  namespace: messaging
+spec:
+  replicas: 3
+  # Bac à sable mono-nœud : pas d'anti-affinité entre les pods
+  affinity: {}
+  resources:
+    requests: { cpu: 200m, memory: 768Mi }
+    limits: { memory: 768Mi }
+  persistence:
+    storage: 1Gi
+  rabbitmq:
+    additionalConfig: |
+      default_queue_type = quorum

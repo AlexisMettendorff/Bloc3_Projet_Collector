@@ -1,0 +1,12 @@
+# Fins de ligne normalisées en LF dans le dépôt (scripts shell exécutés sous Linux, CI, conteneurs)
+* text=auto eol=lf
+
+# Scripts Windows
+*.ps1 text eol=crlf
+*.cmd text eol=crlf
+*.bat text eol=crlf
+
+# Binaires
+*.png binary
+*.jpg binary
+*.pfx binary

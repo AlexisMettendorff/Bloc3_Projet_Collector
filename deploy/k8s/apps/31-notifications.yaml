@@ -1,0 +1,154 @@
+# Service Notifications : API (abonnements, espace personnel) + consommateur RabbitMQ.
+# Les réplicas se partagent la file (consommateurs concurrents) ; l'idempotence rend les doublons sans effet.
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: notifications-api
+  namespace: collector
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: notifications-api-config
+  namespace: collector
+data:
+  ASPNETCORE_ENVIRONMENT: Production
+  Auth__Authority: https://auth.collector.local/realms/collector
+  Auth__MetadataAddress: https://keycloak.identity.svc:8443/realms/collector/.well-known/openid-configuration
+  Auth__RequireHttpsMetadata: "true"
+  # AC interne : vérifie Keycloak (HTTPS) et RabbitMQ (AMQPS) ; PostgreSQL via Root Certificate (R-06)
+  Tls__CaCertificatePath: /etc/collector/ca/ca.crt
+  Consumer__PrefetchCount: "16"
+  Logging__Console__FormatterName: json
+  Logging__Console__FormatterOptions__IncludeScopes: "true"
+  OTEL_SERVICE_NAME: notifications-api
+  OTEL_EXPORTER_OTLP_ENDPOINT: http://otel-collector.observability.svc:4317
+  OTEL_RESOURCE_ATTRIBUTES: service.namespace=collector
+  DOTNET_gcServer: "0"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: notifications-api
+  namespace: collector
+spec:
+  selector: { app.kubernetes.io/name: notifications-api }
+  ports:
+    - { name: http, port: 80, targetPort: 8080 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: notifications-api
+  namespace: collector
+  labels: { app.kubernetes.io/name: notifications-api, app.kubernetes.io/part-of: collector }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: notifications-api }
+  template:
+    metadata:
+      labels: { app.kubernetes.io/name: notifications-api, app.kubernetes.io/part-of: collector, app.kubernetes.io/component: api }
+    spec:
+      serviceAccountName: notifications-api
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 30
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001   # UID > 10000 : aucune collision avec un utilisateur de l'hôte (Trivy KSV-0020)
+        runAsGroup: 10001
+        fsGroup: 10001     # groupe propriétaire des fichiers de secrets (R-12)
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: api
+          image: collector/notifications-api:0.2.6
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+          envFrom:
+            - configMapRef: { name: notifications-api-config }
+          env:
+            - { name: Secrets__Directory, value: /etc/collector/secrets }
+            - name: ConnectionStrings__Notifications
+              value: "Host=pg-rw.data.svc;Port=5432;Database=notifications;SSL Mode=VerifyFull;Root Certificate=/etc/collector/ca/ca.crt;GSS Encryption Mode=Disable;Maximum Pool Size=20"
+            - name: ConnectionStrings__RabbitMq
+              value: "amqps://rabbitmq.messaging.svc:5671/collector"
+          startupProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /health/ready, port: http }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health/live, port: http }
+            periodSeconds: 20
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 100m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: 500m, memory: 256Mi, ephemeral-storage: 256Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+            - { name: collector-ca, mountPath: /etc/collector/ca, readOnly: true }
+            - { name: secrets, mountPath: /etc/collector/secrets, readOnly: true }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+        # AC interne (certificat public seulement), recopiée par deploy.ps1 : vérification des flux internes (R-06)
+        - name: collector-ca
+          secret: { secretName: collector-ca }
+        # R-12 : identifiants montés en fichiers (lus par SecretFiles), lisibles par le seul groupe du pod.
+        # Pas de subPath : le kubelet met les fichiers à jour quand le Secret change (rotation sans redémarrage)
+        - name: secrets
+          projected:
+            defaultMode: 0440
+            sources:
+              - secret:
+                  name: notifications-db
+                  items: [{ key: username, path: db-username }, { key: password, path: db-password }]
+              - secret:
+                  name: notifications-amqp
+                  items: [{ key: username, path: amqp-username }, { key: password, path: amqp-password }]
+---
+# CPU pour le POC ; cible : KEDA sur la profondeur de la file notifications.item-price-changed
+apiVersion: autoscaling/v2
+kind: HorizontalPodAutoscaler
+metadata:
+  name: notifications-api
+  namespace: collector
+spec:
+  scaleTargetRef: { apiVersion: apps/v1, kind: Deployment, name: notifications-api }
+  minReplicas: 2
+  maxReplicas: 4
+  metrics:
+    - type: Resource
+      resource:
+        name: cpu
+        target: { type: Utilization, averageUtilization: 70 }
+  behavior:
+    scaleUp:
+      stabilizationWindowSeconds: 0
+      policies: [{ type: Pods, value: 2, periodSeconds: 15 }]
+    scaleDown:
+      stabilizationWindowSeconds: 120
+      policies: [{ type: Pods, value: 1, periodSeconds: 60 }]
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: notifications-api
+  namespace: collector
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: notifications-api }

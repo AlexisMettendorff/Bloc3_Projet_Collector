@@ -1,0 +1,17 @@
+# Patch de l'opérateur de topologie RabbitMQ (R-06) : depuis que RabbitMQ a un certificat de l'AC interne,
+# l'opérateur administre le cluster par l'API de gestion en HTTPS (15671) et doit faire confiance à cette AC.
+# Go lit tous les certificats de /etc/ssl/certs : l'AC y est ajoutée sans remplacer le magasin de l'image.
+# Appliqué par deploy.ps1 (kubectl patch --patch-file), idempotent.
+spec:
+  template:
+    spec:
+      containers:
+        - name: manager
+          volumeMounts:
+            - name: collector-ca
+              mountPath: /etc/ssl/certs/collector-ca.crt
+              subPath: ca.crt
+              readOnly: true
+      volumes:
+        - name: collector-ca
+          secret: { secretName: collector-ca }

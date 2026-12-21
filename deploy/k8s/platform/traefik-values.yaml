@@ -1,0 +1,46 @@
+# Traefik 3.x (chart traefik/traefik 43.3.1) - Ingress du cluster, validé en bac à sable (E1).
+# Redirection HTTP -> HTTPS permanente sur l'entrypoint web.
+ports:
+  web:
+    http:
+      redirections:
+        entryPoint:
+          to: websecure
+          scheme: https
+          permanent: true
+
+# Minikube : accès par kubectl port-forward (pas de LoadBalancer sans « minikube tunnel »).
+# En production (AKS) : service LoadBalancer derrière Azure Front Door / WAF. Les limites de débit par IP (40-ingress)
+# exigent alors que l'IP du client soit préservée (R-07), sans quoi tous les clients partagent l'IP du répartiteur :
+#   service.spec.externalTrafficPolicy: Local          (pas de traduction d'adresse par kube-proxy)
+#   ports.websecure.forwardedHeaders.trustedIPs: [plages d'adresses de Front Door, étiquette AzureFrontDoor.Backend]
+# Traefik ne lit X-Forwarded-For que s'il vient de ces adresses : un client ne peut pas usurper une autre IP.
+service:
+  spec:
+    type: ClusterIP
+
+providers:
+  kubernetesIngress:
+    enabled: true
+  kubernetesCRD:
+    enabled: true
+
+# Journaux d'accès au format JSON (corrélables par trace) et métriques Prometheus
+log:
+  format: json
+accessLog:
+  enabled: true
+  format: json
+metrics:
+  prometheus:
+    entryPoint: metrics
+
+deployment:
+  podAnnotations:
+    prometheus.io/scrape: "true"
+    prometheus.io/port: "9100"
+    prometheus.io/path: /metrics
+
+resources:
+  requests: { cpu: 50m, memory: 64Mi }
+  limits: { memory: 192Mi }

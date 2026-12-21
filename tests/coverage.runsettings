@@ -1,0 +1,22 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!-- Paramètres de couverture (Coverlet) partagés par le poste développeur et la CI -->
+<RunSettings>
+  <DataCollectionRunSettings>
+    <DataCollectors>
+      <DataCollector friendlyName="XPlat Code Coverage">
+        <Configuration>
+          <Format>cobertura,opencover</Format>
+          <!-- Seul le code de production est mesuré -->
+          <Include>[Collector.*.Api]*,[Collector.Contracts]*,[Collector.ServiceDefaults]*</Include>
+          <!-- Code généré : migrations EF Core, générateurs de source (OpenAPI, Regex, LoggerMessage : [GeneratedCode]).
+               Surtout PAS CompilerGeneratedAttribute : le compilateur l'appose aux machines à états des méthodes async
+               et au Program des instructions de niveau supérieur, qui seraient alors exclus de la mesure
+               (biais constaté le 19/12/2026 en comparant avec SonarQube, voir docs/01 § 1.5). -->
+          <ExcludeByFile>**/Migrations/*.cs</ExcludeByFile>
+          <ExcludeByAttribute>GeneratedCodeAttribute,ExcludeFromCodeCoverageAttribute</ExcludeByAttribute>
+          <SkipAutoProps>true</SkipAutoProps>
+        </Configuration>
+      </DataCollector>
+    </DataCollectors>
+  </DataCollectionRunSettings>
+</RunSettings>

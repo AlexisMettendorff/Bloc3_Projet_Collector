@@ -1,0 +1,37 @@
+<?xml version="1.0" encoding="utf-8"?>
+<!--
+  Paramètres d'analyse SonarQube partagés par la CI (SonarQube Cloud) et l'analyse locale (SonarQube Community) :
+  dotnet sonarscanner begin ... /s:"$PWD/SonarQube.Analysis.xml"
+  Les projets de test sont détectés automatiquement par le scanner (.NET) et analysés comme tels.
+-->
+<SonarQubeAnalysisProperties xmlns:xsi="http://www.w3.org/2001/XMLSchema-instance" xmlns:xsd="http://www.w3.org/2001/XMLSchema" xmlns="http://www.sonarsource.com/msbuild/integration/2015/1">
+  <!-- Couverture Coverlet au format OpenCover et résultats de tests (tests/coverage.runsettings) -->
+  <Property Name="sonar.cs.opencover.reportsPaths">TestResults/**/coverage.opencover.xml</Property>
+  <Property Name="sonar.cs.vstest.reportsPaths">TestResults/**/*.trx</Property>
+  <!-- Exclus de l'analyse : code généré (migrations EF Core, comme pour la couverture) et artefacts
+       d'expérimentation du bac à sable (docs/06), qui ne sont pas livrés -->
+  <Property Name="sonar.exclusions">**/Migrations/**,sandbox/**</Property>
+  <!-- Scripts de test de charge et de déploiement : analysés (sécurité, qualité) mais sans objectif de couverture
+       unitaire. Ils sont vérifiés sur le cluster par deploy/audit/smoke-test.sh et run-probes.sh (docs/02 § 2.4) -->
+  <Property Name="sonar.coverage.exclusions">load-tests/**,deploy/**</Property>
+
+  <!-- Constats examinés et classés sans objet, un par règle et par périmètre (docs/02 § 2.5). Les constats sur le
+       code livré (src/, manifests) ne sont jamais exclus ici : un risque accepté l'est dans SonarQube Cloud, avec un
+       renvoi au plan de remédiation (docs/08), pour rester visible. -->
+  <Property Name="sonar.issue.ignore.multicriteria">k6http,k6random,loadsh,probes,dast</Property>
+  <!-- k6 mesure le Service dans le cluster, sans passer par Traefik (docs/07 § 7.4) : même flux HTTP que Ingress → API -->
+  <Property Name="sonar.issue.ignore.multicriteria.k6http.ruleKey">javascript:S5332</Property>
+  <Property Name="sonar.issue.ignore.multicriteria.k6http.resourceKey">load-tests/k6/**</Property>
+  <!-- Math.random() étale le rafraîchissement des jetons dans le temps : aucun usage de sécurité -->
+  <Property Name="sonar.issue.ignore.multicriteria.k6random.ruleKey">javascript:S2245</Property>
+  <Property Name="sonar.issue.ignore.multicriteria.k6random.resourceKey">load-tests/k6/**</Property>
+  <!-- Pilotage du test de charge (port-forward local, ConfigMaps) : aucun flux applicatif -->
+  <Property Name="sonar.issue.ignore.multicriteria.loadsh.ruleKey">shell:S5332</Property>
+  <Property Name="sonar.issue.ignore.multicriteria.loadsh.resourceKey">load-tests/**</Property>
+  <!-- Les sondes d'audit manipulent des URL http:// pour vérifier qu'elles sont REFUSÉES (ex. sonde A-12) -->
+  <Property Name="sonar.issue.ignore.multicriteria.probes.ruleKey">shell:S5332</Property>
+  <Property Name="sonar.issue.ignore.multicriteria.probes.resourceKey">deploy/audit/**</Property>
+  <!-- DAST : réseau Docker éphémère du job CI, détruit à la fin du scan -->
+  <Property Name="sonar.issue.ignore.multicriteria.dast.ruleKey">shell:S5332</Property>
+  <Property Name="sonar.issue.ignore.multicriteria.dast.resourceKey">deploy/ci/**</Property>
+</SonarQubeAnalysisProperties>

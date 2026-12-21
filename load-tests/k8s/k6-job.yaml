@@ -1,0 +1,40 @@
+# Job k6 ; script et paramètres fournis par les ConfigMaps k6-scripts et k6-config (SCRIPT : fichier à exécuter),
+# identifiants des comptes de test par le Secret facultatif k6-credentials (scénario mixte).
+apiVersion: batch/v1
+kind: Job
+metadata:
+  name: k6
+  namespace: load-testing
+spec:
+  backoffLimit: 0
+  template:
+    spec:
+      restartPolicy: Never
+      automountServiceAccountToken: false
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 12345
+        runAsGroup: 12345
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: k6
+          image: grafana/k6:2.4.0
+          args: ["run", "--quiet", "/scripts/$(SCRIPT)"]
+          envFrom:
+            - configMapRef: { name: k6-config }   # SCRIPT, BASE_URL, PEAK_RATE…
+            - secretRef: { name: k6-credentials, optional: true }   # USER_PASSWORD (run-write-test.sh)
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: [ALL] }
+          resources:
+            requests: { cpu: 500m, memory: 128Mi, ephemeral-storage: 64Mi }
+            limits: { cpu: "1", memory: 512Mi, ephemeral-storage: 256Mi }
+          volumeMounts:
+            - { name: scripts, mountPath: /scripts, readOnly: true }
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: scripts
+          configMap: { name: k6-scripts }
+        - name: tmp
+          emptyDir: { sizeLimit: 128Mi }

@@ -1,0 +1,40 @@
+{
+  "vhosts": [
+    { "name": "collector", "metadata": { "default_queue_type": "quorum" } }
+  ],
+  "users": [
+    { "name": "admin", "password": "dev-only-rabbit-admin-pwd", "tags": ["administrator"] },
+    { "name": "catalog", "password": "dev-only-catalog-amqp-pwd", "tags": [] },
+    { "name": "notifications", "password": "dev-only-notifications-amqp-pwd", "tags": [] },
+    { "name": "fraud", "password": "dev-only-fraud-amqp-pwd", "tags": [] }
+  ],
+  "permissions": [
+    { "user": "admin", "vhost": "collector", "configure": ".*", "write": ".*", "read": ".*" },
+    { "user": "catalog", "vhost": "collector", "configure": "^$", "write": "^catalog\\.events$", "read": "^$" },
+    { "user": "notifications", "vhost": "collector", "configure": "^$", "write": "^$", "read": "^notifications\\.item-price-changed$" },
+    { "user": "fraud", "vhost": "collector", "configure": "^$", "write": "^$", "read": "^fraud\\.item-price-changed$" }
+  ],
+  "exchanges": [
+    { "name": "catalog.events", "vhost": "collector", "type": "topic", "durable": true, "auto_delete": false, "internal": false, "arguments": {} },
+    { "name": "catalog.events.dlx", "vhost": "collector", "type": "fanout", "durable": true, "auto_delete": false, "internal": false, "arguments": {} }
+  ],
+  "queues": [
+    {
+      "name": "notifications.item-price-changed", "vhost": "collector", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum", "x-dead-letter-exchange": "catalog.events.dlx", "x-delivery-limit": 5 }
+    },
+    {
+      "name": "fraud.item-price-changed", "vhost": "collector", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum", "x-dead-letter-exchange": "catalog.events.dlx", "x-delivery-limit": 5 }
+    },
+    {
+      "name": "catalog.events.dead-letters", "vhost": "collector", "durable": true, "auto_delete": false,
+      "arguments": { "x-queue-type": "quorum" }
+    }
+  ],
+  "bindings": [
+    { "source": "catalog.events", "vhost": "collector", "destination": "notifications.item-price-changed", "destination_type": "queue", "routing_key": "item.price-changed", "arguments": {} },
+    { "source": "catalog.events", "vhost": "collector", "destination": "fraud.item-price-changed", "destination_type": "queue", "routing_key": "item.price-changed", "arguments": {} },
+    { "source": "catalog.events.dlx", "vhost": "collector", "destination": "catalog.events.dead-letters", "destination_type": "queue", "routing_key": "", "arguments": {} }
+  ]
+}

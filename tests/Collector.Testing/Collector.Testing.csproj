@@ -1,0 +1,32 @@
+﻿<Project Sdk="Microsoft.NET.Sdk">
+
+  <!--
+    Infrastructure de test partagée : APIs hébergées en mémoire, PostgreSQL et RabbitMQ éphémères
+    (Testcontainers, avec la même topologie qu'en développement) et jetons JWT de test.
+  -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+    <IsPackable>false</IsPackable>
+    <IsTestProject>false</IsTestProject>
+    <!-- Code de test (non exécuté par dotnet test) : SonarQube ne doit pas le compter dans la couverture -->
+    <SonarQubeTestProject>true</SonarQubeTestProject>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <PackageReference Include="Microsoft.AspNetCore.Mvc.Testing" />
+    <PackageReference Include="Testcontainers.PostgreSql" />
+    <PackageReference Include="Testcontainers.RabbitMq" />
+  </ItemGroup>
+
+  <ItemGroup>
+    <ProjectReference Include="..\..\src\Collector.Catalog.Api\Collector.Catalog.Api.csproj" />
+    <ProjectReference Include="..\..\src\Collector.Notifications.Api\Collector.Notifications.Api.csproj" />
+  </ItemGroup>
+
+  <!-- Topologie RabbitMQ de développement : source unique, aussi utilisée par docker compose -->
+  <ItemGroup>
+    <None Include="..\..\deploy\rabbitmq\definitions.json" Link="rabbitmq\definitions.json" CopyToOutputDirectory="PreserveNewest" />
+    <None Include="..\..\deploy\rabbitmq\rabbitmq.conf" Link="rabbitmq\rabbitmq.conf" CopyToOutputDirectory="PreserveNewest" />
+  </ItemGroup>
+
+</Project>

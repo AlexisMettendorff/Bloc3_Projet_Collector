@@ -1,0 +1,35 @@
+# Chaîne de confiance du cluster Minikube :
+# ClusterIssuer auto-signé -> certificat d'AC interne -> ClusterIssuer "collector-ca" qui signe les certificats des Ingress.
+# En production, "collector-ca" est remplacé par un ClusterIssuer ACME (Let's Encrypt, défi DNS-01).
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: selfsigned-bootstrap
+spec:
+  selfSigned: {}
+---
+apiVersion: cert-manager.io/v1
+kind: Certificate
+metadata:
+  name: collector-sandbox-ca
+  namespace: cert-manager
+spec:
+  isCA: true
+  commonName: Collector Sandbox CA
+  secretName: collector-sandbox-ca
+  duration: 87600h # 10 ans
+  privateKey:
+    algorithm: ECDSA
+    size: 256
+  issuerRef:
+    name: selfsigned-bootstrap
+    kind: ClusterIssuer
+    group: cert-manager.io
+---
+apiVersion: cert-manager.io/v1
+kind: ClusterIssuer
+metadata:
+  name: collector-ca
+spec:
+  ca:
+    secretName: collector-sandbox-ca

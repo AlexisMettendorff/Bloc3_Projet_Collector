@@ -1,0 +1,51 @@
+# Registres autorisés (R-09, docs/08) : dans les namespaces de l'application, un pod ne peut lancer que nos
+# propres images, ou un outil approuvé épinglé par empreinte. Une image tirée d'ailleurs (typosquatting,
+# registre public compromis, conteneur lancé par un attaquant disposant de droits de création de pods) est
+# refusée à l'admission, avant tout démarrage.
+# Politique native de Kubernetes (ValidatingAdmissionPolicy, CEL) : aucun contrôleur à faire tourner, contrairement
+# à Kyverno (cible de production, qui vérifiera en plus la signature cosign posée par la CI).
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicy
+metadata:
+  name: collector-trusted-registries
+spec:
+  failurePolicy: Fail
+  matchConstraints:
+    resourceRules:
+      - apiGroups: [""]
+        apiVersions: [v1]
+        operations: [CREATE, UPDATE]
+        resources: [pods, pods/ephemeralcontainers]
+  variables:
+    - name: containers
+      expression: >-
+        object.spec.containers
+        + (has(object.spec.initContainers) ? object.spec.initContainers : [])
+        + (has(object.spec.ephemeralContainers) ? object.spec.ephemeralContainers : [])
+    - name: allowed
+      # collector/ : images construites et chargées dans le bac à sable par deploy.ps1
+      # ghcr.io/alexismettendorff/collector- : images publiées (et signées) par la CI
+      # curl épinglé par empreinte : pods de sonde de l'audit (deploy/audit)
+      expression: >-
+        variables.containers.all(c,
+          c.image.startsWith('collector/')
+          || c.image.startsWith('ghcr.io/alexismettendorff/collector-')
+          || c.image == 'curlimages/curl:8.24.0@sha256:7e4453d5b75226300a567e6b7b865d8c0da503d1550bbf5cd57849d69c8d9d4c')
+  validations:
+    - expression: variables.allowed
+      messageExpression: >-
+        'Image refusée (R-09) : seules les images de Collector.shop sont admises dans ce namespace ('
+        + variables.containers.map(c, c.image).join(', ') + ')'
+      reason: Forbidden
+---
+apiVersion: admissionregistration.k8s.io/v1
+kind: ValidatingAdmissionPolicyBinding
+metadata:
+  name: collector-trusted-registries
+spec:
+  policyName: collector-trusted-registries
+  validationActions: [Deny]
+  matchResources:
+    namespaceSelector:
+      matchExpressions:
+        - { key: kubernetes.io/metadata.name, operator: In, values: [collector, identity] }

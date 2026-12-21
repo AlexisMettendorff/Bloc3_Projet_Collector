@@ -1,0 +1,29 @@
+# Exceptions Trivy acceptées, chacune justifiée et révisée à chaque audit (docs/08).
+# Règle : une exception n'est admise que pour un constat de sévérité basse ou moyenne, avec une mesure
+# compensatoire ou une cible de remédiation. Les constats critiques et hauts ne sont jamais ignorés ici.
+misconfigurations:
+  - id: KSV-0125
+    statement: >-
+      Registres de confiance : contrôlés à l'admission dans le cluster, pas dans les manifests. En place
+      (R-09) : ValidatingAdmissionPolicy collector-trusted-registries (deploy/k8s/apps/05-admission-policy.yaml)
+      dans les namespaces collector et identity. Cible de production : vérification de la signature cosign
+      posée par la CI (Kyverno), voir docs/08.
+  - id: DS-0026
+    statement: >-
+      HEALTHCHECK Docker : ignoré par Kubernetes, qui utilise les sondes startup/readiness/liveness des
+      manifests. L'image chiseled ne contient ni curl ni shell pour l'exécuter.
+  - id: KSV-0020
+    paths: ["deploy/k8s/apps/20-keycloak.yaml"]
+    statement: >-
+      Keycloak tourne sous l'UID 1000 de son image officielle, propriétaire de /opt/keycloak.
+      Compensé : non-root, système de fichiers en lecture seule, capabilities supprimées, seccomp.
+  - id: KSV-0021
+    paths: ["deploy/k8s/apps/20-keycloak.yaml"]
+    statement: >-
+      Keycloak : GID 0 requis par les permissions de groupe de l'image officielle (modèle OpenShift).
+      Mêmes mesures compensatoires que KSV-0020.
+  - id: KSV-0110
+    paths: ["deploy/audit/probe-pods.yaml"]
+    statement: >-
+      Pod de sonde de l'audit placé volontairement dans "default" : il joue un pod quelconque, hors des
+      namespaces applicatifs, pour vérifier le refus par défaut. Éphémère, supprimé par run-probes.sh.

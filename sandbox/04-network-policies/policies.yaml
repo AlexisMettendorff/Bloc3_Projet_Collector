@@ -1,0 +1,69 @@
+# Isolation réseau du namespace "data" (PostgreSQL) : tout est refusé par défaut,
+# seuls les flux nécessaires sont autorisés. Appliquées par Calico.
+apiVersion: v1
+kind: Namespace
+metadata:
+  name: collector
+  labels:
+    collector.shop/tier: app
+---
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: default-deny-ingress
+  namespace: data
+spec:
+  podSelector: {}
+  policyTypes: [Ingress]
+---
+# Réplication et communication entre instances du cluster PostgreSQL
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-pg-intra-cluster
+  namespace: data
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - podSelector:
+            matchLabels: { cnpg.io/cluster: pg }
+      ports:
+        - { port: 5432, protocol: TCP }
+        - { port: 8000, protocol: TCP }
+---
+# L'opérateur CloudNativePG interroge l'endpoint de statut des instances (port 8000)
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-cnpg-operator
+  namespace: data
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: cnpg-system }
+      ports:
+        - { port: 8000, protocol: TCP }
+---
+# Seuls les pods applicatifs (namespace étiqueté tier=app) accèdent à PostgreSQL
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata:
+  name: allow-app-to-postgres
+  namespace: data
+spec:
+  podSelector:
+    matchLabels: { cnpg.io/cluster: pg }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { collector.shop/tier: app }
+      ports:
+        - { port: 5432, protocol: TCP }

@@ -1,0 +1,147 @@
+# Exposition HTTPS par Traefik (TLS 1.2+ : TLSOption "default"), certificats émis par cert-manager.
+# Seules l'API publique (collector.local) et la page de connexion Keycloak (auth.collector.local) sont exposées ;
+# Grafana, Jaeger, Prometheus et la console RabbitMQ restent internes (accès par kubectl port-forward).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: security-headers
+  namespace: collector
+spec:
+  headers:
+    stsSeconds: 31536000
+    stsIncludeSubdomains: true
+    contentTypeNosniff: true
+    frameDeny: true
+    referrerPolicy: no-referrer
+    customResponseHeaders:
+      # Masque la technologie serveur
+      Server: ""
+---
+# Limitation de débit par IP source (anti-abus) ; les tests de charge passent par le réseau interne.
+# Premier rempart seulement : chaque API limite en plus les écritures par compte (R-07). L'IP source n'a de sens que
+# si elle est préservée jusqu'à Traefik (voir platform/traefik-values.yaml).
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+  namespace: collector
+spec:
+  rateLimit:
+    average: 50
+    period: 1s
+    burst: 100
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: collector-api
+  namespace: collector
+  annotations:
+    cert-manager.io/cluster-issuer: collector-ca
+    traefik.ingress.kubernetes.io/router.middlewares: collector-security-headers@kubernetescrd,collector-rate-limit@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [collector.local]
+      secretName: collector-local-tls
+  rules:
+    - host: collector.local
+      http:
+        paths:
+          - path: /api/items
+            pathType: Prefix
+            backend: { service: { name: catalog-api, port: { number: 80 } } }
+          - path: /api/categories
+            pathType: Prefix
+            backend: { service: { name: catalog-api, port: { number: 80 } } }
+          - path: /api/subscriptions
+            pathType: Prefix
+            backend: { service: { name: notifications-api, port: { number: 80 } } }
+          - path: /api/me
+            pathType: Prefix
+            backend: { service: { name: notifications-api, port: { number: 80 } } }
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: security-headers
+  namespace: identity
+spec:
+  headers:
+    stsSeconds: 31536000
+    stsIncludeSubdomains: true
+    contentTypeNosniff: true
+    referrerPolicy: no-referrer
+---
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit
+  namespace: identity
+spec:
+  rateLimit:
+    average: 20
+    period: 1s
+    burst: 40
+---
+# Inscription (R-07, R-11) : beaucoup plus stricte que la connexion, pour freiner la création de comptes jetables
+apiVersion: traefik.io/v1alpha1
+kind: Middleware
+metadata:
+  name: rate-limit-registration
+  namespace: identity
+spec:
+  rateLimit:
+    average: 5
+    period: 1m
+    burst: 5
+---
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak-registration
+  namespace: identity
+  annotations:
+    traefik.ingress.kubernetes.io/router.middlewares: identity-security-headers@kubernetescrd,identity-rate-limit-registration@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [auth.collector.local]
+      secretName: auth-collector-local-tls
+  rules:
+    - host: auth.collector.local
+      http:
+        paths:
+          # Chemins plus longs que /realms/collector : Traefik leur donne la priorité
+          - path: /realms/collector/protocol/openid-connect/registrations
+            pathType: Prefix
+            backend: { service: { name: keycloak, port: { number: 8443 } } }
+          - path: /realms/collector/login-actions/registration
+            pathType: Prefix
+            backend: { service: { name: keycloak, port: { number: 8443 } } }
+---
+# La console d'administration Keycloak (/admin) n'est pas exposée : seuls le realm "collector" et les ressources
+# statiques nécessaires aux pages de connexion le sont
+apiVersion: networking.k8s.io/v1
+kind: Ingress
+metadata:
+  name: keycloak
+  namespace: identity
+  annotations:
+    cert-manager.io/cluster-issuer: collector-ca
+    traefik.ingress.kubernetes.io/router.middlewares: identity-security-headers@kubernetescrd,identity-rate-limit@kubernetescrd
+spec:
+  ingressClassName: traefik
+  tls:
+    - hosts: [auth.collector.local]
+      secretName: auth-collector-local-tls
+  rules:
+    - host: auth.collector.local
+      http:
+        paths:
+          - path: /realms/collector
+            pathType: Prefix
+            backend: { service: { name: keycloak, port: { number: 8443 } } }
+          - path: /resources
+            pathType: Prefix
+            backend: { service: { name: keycloak, port: { number: 8443 } } }

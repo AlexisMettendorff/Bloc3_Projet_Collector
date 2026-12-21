@@ -1,0 +1,4 @@
+# Labels des runners auto-hébergés (actionlint ne connaît que ceux de GitHub)
+self-hosted-runner:
+  labels:
+    - recette # environnement de recette, sondes nocturnes R-13 (docs/08)
