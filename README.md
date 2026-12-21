@@ -6,7 +6,8 @@ Prototype de la marketplace d'objets de collection entre particuliers **Collecto
 Fonctionnalité implémentée : **mise en vente d'un article et suivi de son prix** (US-01 à US-07,
 voir [docs/04-exigences-backlog.md](docs/04-exigences-backlog.md)). Un changement de prix est enregistré par le
 service Catalog, publié sur RabbitMQ via une *outbox* transactionnelle, puis transmis aux acheteurs qui suivent
-l'article (service Notifications) et à la file du composant anti-fraude.
+l'article (service Notifications) et à la file du composant anti-fraude. Un **front de démonstration**
+(`src/Collector.Web`) joue ce parcours dans le navigateur, sur le cluster.
 
 ## Prérequis
 
@@ -57,6 +58,7 @@ dotnet reportgenerator "-reports:TestResults/**/coverage.cobertura.xml" "-target
 | `Collector.Catalog.IntegrationTests` | Intégration : API + PostgreSQL réel + validation JWT + publication RabbitMQ | WebApplicationFactory, Testcontainers |
 | `Collector.Notifications.IntegrationTests` | Intégration : abonnements, consommateur RabbitMQ (idempotence, *dead-letter*), droits AMQP | WebApplicationFactory, Testcontainers |
 | `Collector.AcceptanceTests` | Acceptation de bout en bout (critères Gherkin des US-01 à US-07) | Reqnroll |
+| `Collector.Web.Tests` | Intégration de l'hôte du front : en-têtes de sécurité, 404 sans repli, configuration | WebApplicationFactory |
 | `Collector.Testing` | Infrastructure partagée : APIs en mémoire, conteneurs, jetons JWT de test | — |
 | `load-tests/` | Charge et élasticité (HPA), exécuté dans le cluster | k6 |
 
@@ -80,7 +82,11 @@ deploy/k8s/backup/restore-test.sh         # restauration chronométrée (RPO, RT
 deploy/k8s/rotate-credentials.sh catalog db   # rotation d'un mot de passe sans redémarrage
 ```
 
-Détails, accès (Traefik, Grafana, Jaeger) et écarts avec la production : [deploy/k8s/README.md](deploy/k8s/README.md).
+Front de démonstration : `https://collector.local`, après une préparation unique du poste (fichier `hosts`, AC
+interne, port 443) ; comptes `vendeur-demo` et `acheteur-demo` créés par `deploy/k8s/demo-data.sh`. Il n'existe
+que sur le cluster : il appelle les API par le même Ingress.
+
+Détails, accès (front, Traefik, Grafana, Jaeger) et écarts avec la production : [deploy/k8s/README.md](deploy/k8s/README.md).
 Mesures : [docs/07-deploiement-montee-en-charge.md](docs/07-deploiement-montee-en-charge.md).
 
 ## Intégration continue et sécurité
@@ -115,6 +121,7 @@ src/
     Domain/                         Abonnements, notifications
     Features/                       Endpoints (suivre un article, espace personnel)
     Messaging/                      Consommateur ItemPriceChanged (idempotent)
+  Collector.Web/                    Front de démonstration : pages statiques (wwwroot, sans framework) et leur hôte
 tests/                              Tests unitaires, d'intégration, d'acceptation + infrastructure partagée
 deploy/                             Keycloak (realm, image), RabbitMQ (topologie), environnement local, Kubernetes, DAST (ci/), sondes d'audit (audit/)
 .github/                            Workflows CI, nocturne et revue trimestrielle, Dependabot

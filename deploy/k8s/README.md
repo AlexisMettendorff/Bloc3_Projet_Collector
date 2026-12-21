@@ -1,6 +1,6 @@
 # Déploiement Kubernetes (Minikube)
 
-Déploiement complet du POC sur un cluster Minikube : services applicatifs, PostgreSQL (CloudNativePG),
+Déploiement complet du POC sur un cluster Minikube : services applicatifs et front de démonstration, PostgreSQL (CloudNativePG),
 RabbitMQ (Cluster et Topology Operators), Keycloak, Traefik et cert-manager (TLS), NetworkPolicies (Calico),
 HPA, PDB et observabilité (OpenTelemetry Collector, Prometheus, Grafana, Jaeger).
 Choix et justifications : [docs/05-architecture.md](../../docs/05-architecture.md) ;
@@ -59,6 +59,35 @@ kubectl port-forward -n observability svc/jaeger 16686:16686     # traces
 kubectl port-forward -n observability svc/prometheus 9090:80     # requêtes PromQL
 ```
 
+### Front de démonstration (navigateur)
+
+Le front est servi sur `https://collector.local` par le même Ingress que les API. Le navigateur doit joindre
+Traefik sur le port **443** : les URL de retour de Keycloak et l'origine autorisée (CORS) sont `https://collector.local`.
+
+1. Fichier `C:\Windows\System32\drivers\etc\hosts` (éditeur lancé en administrateur), une fois :
+   ```text
+   127.0.0.1 collector.local auth.collector.local
+   ```
+2. Faire confiance à l'AC interne du bac à sable, une fois (magasin de l'utilisateur, sans droit administrateur) :
+   ```powershell
+   kubectl get secret collector-sandbox-ca -n cert-manager -o jsonpath='{.data.ca\.crt}' |
+     ForEach-Object { [IO.File]::WriteAllBytes("$env:TEMP\collector-ca.crt", [Convert]::FromBase64String($_)) }
+   Import-Certificate -FilePath "$env:TEMP\collector-ca.crt" -CertStoreLocation Cert:\CurrentUser\Root
+   ```
+   À retirer après la démonstration (`certmgr.msc`, *Autorités de certification racines de confiance*,
+   « Collector Sandbox CA »).
+3. Exposer Traefik sur le port 443 (terminal laissé ouvert) :
+   ```powershell
+   kubectl port-forward -n ingress svc/traefik 443:443
+   ```
+4. Créer les comptes et articles de démonstration (bash), puis ouvrir `https://collector.local` :
+   ```bash
+   deploy/k8s/demo-data.sh            # vendeur-demo et acheteur-demo, mot de passe aléatoire affiché une fois
+   deploy/k8s/demo-data.sh --delete   # après l'enregistrement
+   ```
+   Vendeur et acheteur dans deux fenêtres séparées (fenêtre normale et fenêtre privée) : la session Keycloak est
+   partagée entre les onglets d'une même fenêtre.
+
 Mot de passe Grafana (utilisateur `admin`) :
 
 ```powershell
@@ -85,7 +114,9 @@ kubectl get secret grafana-admin -n observability -o jsonpath='{.data.admin-pass
 | `apps/20-keycloak.yaml` | Keycloak, realm `collector` dérivé de `deploy/keycloak/collector-realm.json` **sans** les comptes ni le client de démonstration, puis configuré par `deploy/keycloak/configure-cluster.sh` |
 | `apps/migrations/migrations.yaml` | Jobs de migration EF Core (`--migrate-only`), exécutés avant les réplicas |
 | `apps/30-catalog.yaml`, `apps/31-notifications.yaml` | Deployments durcis, Services, HPA, PDB |
-| `apps/40-ingress.yaml` | Ingress TLS, en-têtes de sécurité, limitation de débit |
+| `apps/32-web.yaml` | Front de démonstration : pages statiques, 2 réplicas, PDB, sondes sur un port de gestion non exposé, aucun flux sortant |
+| `demo-data.sh` | Comptes de démonstration (mot de passe aléatoire, supprimables) et 6 articles, pour la vidéo et la soutenance |
+| `apps/40-ingress.yaml` | Ingress TLS (API, puis le front sur `/`), en-têtes de sécurité, limitation de débit |
 | `apps/50-network-policies.yaml` | Refus par défaut des flux entrants et sortants, puis ouverture flux par flux, par namespace et rôle de pod |
 
 ## Écarts assumés par rapport à la cible de production

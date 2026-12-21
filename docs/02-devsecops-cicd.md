@@ -106,9 +106,9 @@ flowchart TB
         direction TB
         s2["2. Secrets<br/>Gitleaks, historique complet"]
         s38["3 à 8. Build, tests et qualité<br/>audit NuGet, Roslyn (warnings = erreurs),<br/>tests unitaires, d'intégration (Testcontainers)<br/>et d'acceptation (Reqnroll), couverture ≥ 80 %,<br/>SonarQube Cloud"]
-        cq["8b. SAST CodeQL<br/>C# + workflows"]
+        cq["8b. SAST CodeQL<br/>C#, JavaScript, workflows"]
         iac["10a. IaC<br/>Trivy config"]
-        img["9 à 11. Images ×3<br/>build, scan Trivy (+ VEX), SBOM CycloneDX"]
+        img["9 à 11. Images ×4<br/>build, scan Trivy (+ VEX), SBOM CycloneDX"]
         dast["12-13. Environnement éphémère Docker Compose<br/>+ DAST OWASP ZAP (API authentifiée)"]
         s2 --> img
         s38 --> img
@@ -178,8 +178,8 @@ dans le POC ; *Cible* = décrit, non réalisable sans l'environnement correspond
 | 4 | Build Release, analyseurs Roslyn | job `build-test` | CI | PR, push `main` | Oui (warning = erreur) | Binaires | 2 |
 | 5 à 7 | Tests unitaires, d'intégration (Testcontainers), d'acceptation (Reqnroll) | job `build-test` | CI | PR, push `main` | Oui | TRX, couverture Cobertura | 1 |
 | 8 | Porte de couverture ≥ 80 % ; SonarQube Cloud + quality gate | job `build-test` | CI | PR, push `main` | Oui | Rapport de couverture, tableau de bord | 1, 2, 3 |
-| 8b | SAST CodeQL (C#, workflows) | job `codeql` | CI | PR, push `main` | Alerte dans *Security* | SARIF | 3 |
-| 9 | Build des 3 images (2 API, Keycloak) | job `images` | CI | PR, push `main` | Oui | Images OCI | — |
+| 8b | SAST CodeQL (C#, JavaScript du front, workflows) | job `codeql` | CI | PR, push `main` | Alerte dans *Security* | SARIF | 3 |
+| 9 | Build des 4 images (2 API, front, Keycloak) | job `images` | CI | PR, push `main` | Oui | Images OCI | — |
 | 10 | Scan Trivy des images (avec VEX pour Keycloak) et des manifests | jobs `images`, `iac` | CI | PR, push `main` | Oui (critique/haute corrigeable) | SARIF, SBOM CycloneDX | 3 |
 | 11 | Push GHCR, signature cosign sans clé, attestation SBOM | job `images` | CI | Push `main` | Oui | `ghcr.io/…:<sha>`, signature Rekor | 3 |
 | P1 | Promotion `main` → `test` | job `promote-test` | CI | Push `main`, tous les jobs verts | Oui (conflit avec un essai) | Branche `test` à jour | — |
@@ -223,7 +223,7 @@ Tests transverses, hors pyramide : performance (k6), sécurité (SAST, SCA, DAST
 | **Sécurité — DAST** | Failles sur l'application déployée (en-têtes, injections, erreurs…) | OWASP ZAP, scan d'API guidé par OpenAPI et authentifié | Automatique | Référent sécurité | Chaque PR et chaque push sur `main` | 0 alerte de niveau High |
 | **Sécurité — sondes sur le cluster** | Vérifier l'isolation réseau, l'exposition, TLS, l'authentification, les secrets, du point de vue d'un attaquant externe et d'un conteneur compromis | [`run-probes.sh`](../deploy/audit/run-probes.sh) (28 contrôles) | Référent sécurité | Lead dev | Après chaque déploiement ; chaque nuit sur la recette (cible) | 0 écart |
 | **Conformité réglementaire (RGPD)** | Pas de données personnelles dans les logs ; blocage de l'échange d'emails/téléphones dans le chat ; droit à l'effacement | Tests d'acceptation dédiés + revue | QA + DPO (externe) | DPO | Chaque PR (tests auto) + revue à chaque release | Scénarios de conformité au vert |
-| **Accessibilité (RGAA / WCAG 2.1 AA)** | Front accessible (exigence du contexte) | axe-core, Lighthouse CI | Dev front | QA | Chaque PR front (**hors POC** : pas de front dans le prototype) | Score Lighthouse a11y ≥ 90, 0 violation axe critique |
+| **Accessibilité (RGAA / WCAG 2.1 AA)** | Front accessible (exigence du contexte) | axe-core, Lighthouse CI | Dev front | QA | Chaque PR front (**POC** : front de démonstration seulement, vérifié à la main : contrastes, focus visible, libellés de formulaire, annonces `aria-live`, mouvements réduits ; outillage prévu avec le front React) | Score Lighthouse a11y ≥ 90, 0 violation axe critique |
 
 ### Tests appliqués au POC (état au 20/12/2026)
 
@@ -233,6 +233,7 @@ Tests transverses, hors pyramide : performance (k6), sécurité (SAST, SCA, DAST
 | Intégration (Catalog) | **31** | JWT expiré, falsifié, non signé ou d'une autre audience ; historique des prix réservé au propriétaire ; changements de prix concurrents ; historique et outbox dans la même transaction ; panne du broker sans blocage ; refus AMQP hors permissions ; limite par utilisateur (429) ; caractère NUL refusé en 400 ; rotation d'un mot de passe PostgreSQL | CI (Testcontainers) | 31/31 |
 | Intégration (Notifications) | **15** | Message livré deux fois → une seule notification ; message invalide vers la file d'échec ; abonnements privés à chaque acheteur ; compte `notifications` sans droit de publication ; nombre d'articles suivis plafonné | CI (Testcontainers) | 15/15 |
 | Acceptation (Gherkin) | **36** scénarios | Critères d'acceptation des US-01 à US-07, de la consultation du catalogue à la notification de baisse de prix | CI | 36/36 |
+| Intégration (front, 21/12) | **14** | En-têtes de sécurité (politique de contenu stricte, Trusted Types, `nosniff`, `DENY`) ; 404 sans repli sur `/health/*`, `/openapi/*` et tout chemin inconnu ; configuration publique ; démarrage refusé si l'émetteur n'est pas en HTTPS | CI | 14/14 |
 | Couverture | — | Lignes et branches, tous projets de `src/` | CI (porte ≥ 80 %) | 92,4 % des lignes, 85,3 % des branches |
 | Bout en bout | 1 parcours, + variante en panne | Parcours complet sur le cluster, TLS de bout en bout ; perte d'un Keycloak puis d'un nœud RabbitMQ | Script, après déploiement | 0 erreur ; 0 sur 36 en panne |
 | Charge | 2 scénarios | Navigation anonyme (130 req/s) ; mixte 80/20 avec écritures authentifiées (40 itérations/s) | Script, dans le cluster | p95 lecture 3,7 ms ; p95 écriture 8,8 à 11,7 ms ; 0 % d'erreur |
@@ -253,7 +254,7 @@ Effectifs relevés par `dotnet test` ; mesures détaillées et historique en [01
 | Audit NuGet / Dependabot | CVE des dépendances | 3 | Log de restore, alertes GitHub |
 | Trivy | CVE de l'image, mauvaise configuration des manifests | 3 | Onglet *Security* GitHub (SARIF) |
 | Gitleaks | Secrets commités | 3 | Onglet *Security* GitHub |
-| CodeQL | Failles du code C# et des workflows | 3 | Onglet *Security* GitHub |
+| CodeQL | Failles du code C#, du JavaScript du front et des workflows | 3 | Onglet *Security* GitHub |
 | OWASP ZAP | Vulnérabilités applicatives à l'exécution | 3 | Rapports HTML et Markdown (artefact CI, résumé du job) |
 | `run-probes.sh` | Écarts de sécurité sur le cluster déployé | 3 | Sortie du script, code de sortie |
 | k6 | Latence p95, taux d'erreur, débit | 4 | Sortie du Job k6, Grafana |
@@ -292,7 +293,7 @@ Effectifs relevés par `dotnet test` ; mesures détaillées et historique en [01
 |---|---|---|---|
 | `secrets` | 2 | Gitleaks 8.30.1, historique complet | Au moins un secret détecté |
 | `build-test` | 3 à 8 | Audit NuGet, analyseurs Roslyn, xUnit, Testcontainers, Reqnroll, Coverlet, SonarScanner 12.2 | CVE dans une dépendance ; avertissement de compilation ; test rouge ; couverture < 80 % ; quality gate SonarQube Cloud |
-| `codeql` | 8b | CodeQL (C#, workflows GitHub Actions), requêtes *security-and-quality* | Alerte publiée dans l'onglet *Security* |
+| `codeql` | 8b | CodeQL (C#, JavaScript, workflows GitHub Actions), requêtes *security-and-quality* | Alerte publiée dans l'onglet *Security* |
 | `iac` | 10a | Trivy 0.77 `config` (manifests, Dockerfiles) | Constat critique ou haut |
 | `images` | 9 à 11 | Docker, Trivy 0.77 `image` (+ VEX OpenVEX pour Keycloak), SBOM CycloneDX ; sur `main` : GHCR, cosign (sans clé, OIDC GitHub) | CVE critique ou haute **avec correctif disponible** ; échec du push ou de la signature |
 | `dast` | 12-13 | OWASP ZAP 2.17.1, scan d'API guidé par OpenAPI et authentifié | Alerte de risque élevé (High) |
@@ -305,7 +306,7 @@ Effectifs relevés par `dotnet test` ; mesures détaillées et historique en [01
 |---|---|---|
 | *Restrict deletions*, *Block force pushes* | ✅ | ✅ |
 | *Require a pull request before merging* (0 approbation : développeur seul, voir § 2.6) | ✅ | ✅ |
-| *Require status checks to pass* : `Secrets (Gitleaks)`, `Build, tests et qualité`, `SAST (CodeQL) (csharp)`, `SAST (CodeQL) (actions)`, `IaC (Trivy config)`, `Image catalog-api`, `Image notifications-api`, `Image keycloak`, `DAST (OWASP ZAP)` | ✅ | ✅ |
+| *Require status checks to pass* : `Secrets (Gitleaks)`, `Build, tests et qualité`, `SAST (CodeQL) (csharp)`, `SAST (CodeQL) (actions)`, `SAST (CodeQL) (javascript-typescript)`, `IaC (Trivy config)`, `Image catalog-api`, `Image notifications-api`, `Image web`, `Image keycloak`, `DAST (OWASP ZAP)` | ✅ | ✅ |
 | Vérification supplémentaire : `Contrôle de promotion (test → prod)` | — | ✅ |
 | *Bypass list* | vide | vide |
 
@@ -364,6 +365,11 @@ deux écarts, corrigés dans [`SonarQube.Analysis.xml`](../SonarQube.Analysis.xm
   - **1 est réel** : la télémétrie OTLP part en clair des deux API. Il devient le constat A-14 du plan de
     remédiation ([08](08-audit-securite-remediation.md#constat-ajouté-après-laudit)). Il est accepté dans
     SonarQube Cloud jusqu'à sa correction (R-14), pour rester visible.
+
+Le **front de démonstration** (21/12/2026) suit la même logique : son JavaScript est analysé (SonarQube, CodeQL) mais
+exclu de la couverture, faute de tests unitaires JavaScript ; il est vérifié de bout en bout dans un navigateur sur le
+cluster ([10](10-demonstration.md)). Son hôte .NET est couvert par `Collector.Web.Tests` (en-têtes de sécurité, 404
+sans repli, configuration refusée si l'émetteur n'est pas en HTTPS).
 
 Règle retenue : un constat sur l'outillage de test peut être exclu dans le fichier versionné ; un constat sur le code
 ou les manifests livrés ne l'est jamais. On le corrige, ou on l'accepte dans SonarQube avec un renvoi au plan.

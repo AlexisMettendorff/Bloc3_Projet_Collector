@@ -64,11 +64,12 @@ flowchart LR
     notif --> mail
 ```
 
-Dans le POC, seuls **Catalog**, **Notifications**, **RabbitMQ**, **Keycloak** et la **file de l'anti-fraude** sont réalisés (voir 5.3).
+Dans le POC, seuls **Catalog**, **Notifications**, **RabbitMQ**, **Keycloak** et la **file de l'anti-fraude** sont réalisés (voir 5.3),
+avec un **front de démonstration** : pages statiques sans framework, qui remplacent le front React cible pour la démonstration.
 
 ## 5.3 Architecture technique du POC sur Kubernetes
 
-Topologie relevée sur le cluster le 20/12/2026 (images `0.2.6`). Toutes les flèches pleines sont chiffrées en TLS
+Topologie relevée sur le cluster le 21/12/2026 (images `0.2.6`). Toutes les flèches pleines sont chiffrées en TLS
 et vérifiées par l'AC interne, sauf Ingress → API (HTTP dans le cluster, voir plus bas). Les flèches en pointillés
 (télémétrie OTLP, pilotage par cert-manager et les opérateurs) ne transportent pas de données métier ; la télémétrie
 est encore en clair (constat A-14). Chaque flux est ouvert
@@ -76,7 +77,7 @@ explicitement par une NetworkPolicy ; tout le reste est refusé, en entrée comm
 
 ```mermaid
 flowchart TB
-    user(["Client<br/>Scalar, curl, k6"])
+    user(["Client<br/>navigateur (front), curl, k6"])
 
     subgraph K8S["Cluster Kubernetes 1.35 : Minikube, CNI Calico, Secrets chiffrés dans etcd"]
         direction TB
@@ -92,6 +93,7 @@ flowchart TB
         subgraph NSA["ns collector : PSA restricted, admission des images"]
             catalog["catalog-api<br/>2 à 5 réplicas, HPA, PDB<br/>outbox"]
             notif["notifications-api + consommateur<br/>2 à 4 réplicas, HPA, PDB"]
+            web["web : front de démonstration<br/>2 réplicas, PDB<br/>aucun flux sortant"]
             mig["Jobs de migration<br/>EF Core"]
         end
 
@@ -124,6 +126,7 @@ flowchart TB
     user -- "HTTPS 443" --> traefik
     traefik -- "HTTP 8080<br/>/api/items, /api/categories" --> catalog
     traefik -- "HTTP 8080<br/>/api/subscriptions, /api/me" --> notif
+    traefik -- "HTTP 8080<br/>/ : pages statiques" --> web
     traefik -- "HTTPS 8443<br/>/realms/collector, /resources" --> kc
     catalog -- "5432 VerifyFull<br/>rôle catalog_app" --> pg
     notif -- "5432 VerifyFull<br/>rôle notifications_app" --> pg
@@ -145,9 +148,10 @@ flowchart TB
 | Frontière | Contrôle | Mise en œuvre POC |
 |---|---|---|
 | Internet → cluster | Chiffrement TLS, en-têtes de sécurité, limitation de débit | Ingress Traefik + certificat cert-manager (AC interne en bac à sable, Let's Encrypt en production) ; middleware `rateLimit` (par IP) ; HSTS ; seules les routes publiques sont exposées (pas la console d'administration Keycloak) |
+| Navigateur → front | Aucun script injectable ; jetons limités à l'onglet | Politique de contenu stricte (scripts et styles du seul site, aucun cadre, appels limités au site et à Keycloak) et **Trusted Types** ; connexion Authorization Code + **PKCE** écrite sans bibliothèque ; jetons en `sessionStorage`, renouvelés toutes les 5 min ; le pod `web` ne détient aucun jeton et ne joint rien |
 | Ingress → services | Authentification : jeton JWT signé par Keycloak, vérifié **par chaque service** (signature RS256, émetteur, audience, expiration) | `Microsoft.AspNetCore.Authentication.JwtBearer`, clés publiques lues en HTTPS sur le JWKS de Keycloak (`RequireHttpsMetadata=true`) ; limite d'écritures par utilisateur (429) |
 | Dans le service | Autorisation par rôle (`seller`, `buyer`, `admin`) **et** par propriété (seul le vendeur propriétaire modifie son article) | Politiques d'autorisation ASP.NET Core + contrôle métier |
-| Service → service | Isolation réseau : chaque flux est explicitement autorisé, en entrée **et** en sortie ; tout le reste est refusé | 31 **NetworkPolicies** (*default deny*, DNS seul autorisé en sortie), filtrées par namespace et par rôle de pod, d'où le CNI **Calico** (le CNI par défaut de Minikube ne les applique pas) |
+| Service → service | Isolation réseau : chaque flux est explicitement autorisé, en entrée **et** en sortie ; tout le reste est refusé | 32 **NetworkPolicies** (*default deny*, DNS seul autorisé en sortie), filtrées par namespace et par rôle de pod, d'où le CNI **Calico** (le CNI par défaut de Minikube ne les applique pas) |
 | Service → données | Chiffrement vérifié et moindre privilège : un utilisateur PostgreSQL et un utilisateur RabbitMQ par service, sans droit d'administration ni `configure` | PostgreSQL en `VerifyFull`, AMQPS 5671 seul joignable, AC interne unique ; rôles gérés par CloudNativePG ; utilisateurs et permissions par le Topology Operator |
 | Secrets | Aucun secret dans Git ni dans l'image ; secrets illisibles hors du pod qui les utilise | Mots de passe aléatoires générés par `deploy.ps1` ; Secrets **chiffrés dans etcd** ; identifiants des API **montés en fichiers** et relus à chaque connexion, rotation sans redémarrage (cible : Azure Key Vault + External Secrets Operator) |
 | Conteneurs | Surface d'attaque minimale, provenance contrôlée | Images .NET *chiseled* (sans shell ni gestionnaire de paquets), Pod Security Admission `restricted` (non-root, `readOnlyRootFilesystem`, capabilities supprimées), *requests/limits* ; **politique d'admission** : seules les images du projet sont acceptées ; images signées par cosign dans la CI |

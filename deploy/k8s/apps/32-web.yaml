@@ -1,0 +1,105 @@
+# Front de démonstration : pages statiques servies sur https://collector.local/ (route « / » de l'Ingress, moins
+# prioritaire que /api/*). Aucune donnée, aucun secret, aucun flux sortant : le navigateur appelle lui-même les API
+# (même origine) et Keycloak (connexion Authorization Code + PKCE).
+apiVersion: v1
+kind: ServiceAccount
+metadata:
+  name: web
+  namespace: collector
+automountServiceAccountToken: false
+---
+apiVersion: v1
+kind: ConfigMap
+metadata:
+  name: web-config
+  namespace: collector
+data:
+  ASPNETCORE_ENVIRONMENT: Production
+  # 8080 : pages (Service) ; 8081 : sondes du kubelet (port de gestion par défaut de appsettings.json), absent du
+  # Service donc injoignable par l'Ingress
+  ASPNETCORE_HTTP_PORTS: "8080;8081"
+  Front__Authority: https://auth.collector.local/realms/collector
+  Front__ClientId: collector-web
+  Logging__Console__FormatterName: json
+  DOTNET_gcServer: "0"
+---
+apiVersion: v1
+kind: Service
+metadata:
+  name: web
+  namespace: collector
+spec:
+  selector: { app.kubernetes.io/name: web }
+  ports:
+    - { name: http, port: 80, targetPort: 8080 }
+---
+apiVersion: apps/v1
+kind: Deployment
+metadata:
+  name: web
+  namespace: collector
+  labels: { app.kubernetes.io/name: web, app.kubernetes.io/part-of: collector }
+spec:
+  replicas: 2
+  revisionHistoryLimit: 5
+  strategy:
+    type: RollingUpdate
+    rollingUpdate: { maxUnavailable: 0, maxSurge: 1 }
+  selector:
+    matchLabels: { app.kubernetes.io/name: web }
+  template:
+    metadata:
+      # Rôle « web » et non « api » : le pod n'hérite d'aucune ouverture réseau des API (base, RabbitMQ, Keycloak)
+      labels: { app.kubernetes.io/name: web, app.kubernetes.io/part-of: collector, app.kubernetes.io/component: web }
+    spec:
+      serviceAccountName: web
+      automountServiceAccountToken: false
+      terminationGracePeriodSeconds: 15
+      securityContext:
+        runAsNonRoot: true
+        runAsUser: 10001
+        runAsGroup: 10001
+        seccompProfile: { type: RuntimeDefault }
+      containers:
+        - name: web
+          image: collector/web:0.2.6
+          imagePullPolicy: IfNotPresent
+          ports:
+            - { name: http, containerPort: 8080 }
+            - { name: management, containerPort: 8081 }
+          envFrom:
+            - configMapRef: { name: web-config }
+          startupProbe:
+            httpGet: { path: /health/live, port: management }
+            periodSeconds: 2
+            failureThreshold: 30
+          readinessProbe:
+            httpGet: { path: /health/ready, port: management }
+            periodSeconds: 10
+            timeoutSeconds: 3
+          livenessProbe:
+            httpGet: { path: /health/live, port: management }
+            periodSeconds: 20
+            timeoutSeconds: 3
+          securityContext:
+            allowPrivilegeEscalation: false
+            readOnlyRootFilesystem: true
+            capabilities: { drop: ["ALL"] }
+          resources:
+            requests: { cpu: 20m, memory: 64Mi, ephemeral-storage: 16Mi }
+            limits: { cpu: 200m, memory: 128Mi, ephemeral-storage: 64Mi }
+          volumeMounts:
+            - { name: tmp, mountPath: /tmp }
+      volumes:
+        - name: tmp
+          emptyDir: { sizeLimit: 16Mi }
+---
+apiVersion: policy/v1
+kind: PodDisruptionBudget
+metadata:
+  name: web
+  namespace: collector
+spec:
+  minAvailable: 1
+  selector:
+    matchLabels: { app.kubernetes.io/name: web }

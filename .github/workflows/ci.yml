@@ -141,6 +141,7 @@ jobs:
 
   # ---------------------------------------------------------------------------------------------------------------
   # Étape 8 (complément) : SAST CodeQL, gratuit pour un dépôt public ; couvre aussi les workflows GitHub Actions
+  # et le JavaScript du front de démonstration (XSS, redirections ouvertes, stockage de jetons…)
   codeql:
     name: SAST (CodeQL)
     runs-on: ubuntu-latest
@@ -150,7 +151,7 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
-        language: [csharp, actions]
+        language: [csharp, actions, javascript-typescript]
     steps:
       - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
 
@@ -215,6 +216,7 @@ jobs:
         image:
           - { name: catalog-api, dockerfile: src/Collector.Catalog.Api/Dockerfile, context: . }
           - { name: notifications-api, dockerfile: src/Collector.Notifications.Api/Dockerfile, context: . }
+          - { name: web, dockerfile: src/Collector.Web/Dockerfile, context: . }
           # VEX (R-09) : CVE sans correctif analysées et déclarées non exploitables, justification versionnée
           - { name: keycloak, dockerfile: deploy/keycloak/Dockerfile, context: deploy/keycloak, vex: deploy/keycloak/keycloak.openvex.json }
     env:

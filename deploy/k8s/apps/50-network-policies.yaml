@@ -3,7 +3,8 @@
 #   (namespace ET labels) et non plus seulement son namespace ;
 # - sortant : refusé par défaut dans collector, identity, data, messaging et backup ; chaque pod n'atteint que le
 #   DNS et ses dépendances déclarées. Un pod compromis ne peut ni sortir vers Internet ni rebondir.
-# Rôles des pods applicatifs (label app.kubernetes.io/component) : api (services exposés) et migration (Jobs EF Core).
+# Rôles des pods applicatifs (label app.kubernetes.io/component) : api (services exposés), web (front de
+# démonstration, sans aucune dépendance) et migration (Jobs EF Core).
 # Les règles vers l'API Kubernetes (pods CNPG) dépendent de l'adresse du cluster : deploy.ps1 les génère
 # (politiques allow-apiserver). Exception documentée : observability et ingress gardent leurs flux sortants.
 
@@ -103,6 +104,22 @@ metadata: { name: allow-from-ingress, namespace: collector }
 spec:
   podSelector:
     matchLabels: { app.kubernetes.io/part-of: collector, app.kubernetes.io/component: api }
+  policyTypes: [Ingress]
+  ingress:
+    - from:
+        - namespaceSelector:
+            matchLabels: { kubernetes.io/metadata.name: ingress }
+      ports:
+        - { port: 8080, protocol: TCP }
+---
+# Front de démonstration (rôle web) : joignable par Traefik sur son seul port applicatif. En sortie, rien d'autre
+# que le DNS (default-deny-egress) : c'est le navigateur qui appelle les API et Keycloak, jamais le pod
+apiVersion: networking.k8s.io/v1
+kind: NetworkPolicy
+metadata: { name: allow-web-from-ingress, namespace: collector }
+spec:
+  podSelector:
+    matchLabels: { app.kubernetes.io/part-of: collector, app.kubernetes.io/component: web }
   policyTypes: [Ingress]
   ingress:
     - from:

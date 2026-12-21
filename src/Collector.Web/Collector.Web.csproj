@@ -1,0 +1,13 @@
+<Project Sdk="Microsoft.NET.Sdk.Web">
+
+  <!-- Front de démonstration : fichiers statiques (wwwroot) servis par un hôte ASP.NET Core minimal.
+       Aucune dépendance NuGet : pas de base, pas de jeton côté serveur, rien à joindre hors du cluster. -->
+  <PropertyGroup>
+    <TargetFramework>net10.0</TargetFramework>
+  </PropertyGroup>
+
+  <ItemGroup>
+    <InternalsVisibleTo Include="Collector.Web.Tests" />
+  </ItemGroup>
+
+</Project>

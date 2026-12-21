@@ -13,7 +13,10 @@
   <Property Name="sonar.exclusions">**/Migrations/**,sandbox/**</Property>
   <!-- Scripts de test de charge et de déploiement : analysés (sécurité, qualité) mais sans objectif de couverture
        unitaire. Ils sont vérifiés sur le cluster par deploy/audit/smoke-test.sh et run-probes.sh (docs/02 § 2.4) -->
-  <Property Name="sonar.coverage.exclusions">load-tests/**,deploy/**</Property>
+  <Property Name="sonar.coverage.exclusions">load-tests/**,deploy/**,src/Collector.Web/wwwroot/**</Property>
+  <!-- Le JavaScript du front de démonstration (src/Collector.Web/wwwroot) est lui aussi analysé sans objectif de
+       couverture : il est vérifié à l'usage sur le cluster (docs/10) ; son hôte .NET est couvert par Collector.Web.Tests -->
+
 
   <!-- Constats examinés et classés sans objet, un par règle et par périmètre (docs/02 § 2.5). Les constats sur le
        code livré (src/, manifests) ne sont jamais exclus ici : un risque accepté l'est dans SonarQube Cloud, avec un

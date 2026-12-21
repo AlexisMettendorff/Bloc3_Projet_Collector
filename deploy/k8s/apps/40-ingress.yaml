@@ -1,5 +1,5 @@
 # Exposition HTTPS par Traefik (TLS 1.2+ : TLSOption "default"), certificats émis par cert-manager.
-# Seules l'API publique (collector.local) et la page de connexion Keycloak (auth.collector.local) sont exposées ;
+# Seuls l'API publique et le front (collector.local) et la page de connexion Keycloak (auth.collector.local) sont exposés ;
 # Grafana, Jaeger, Prometheus et la console RabbitMQ restent internes (accès par kubectl port-forward).
 apiVersion: traefik.io/v1alpha1
 kind: Middleware
@@ -60,6 +60,12 @@ spec:
           - path: /api/me
             pathType: Prefix
             backend: { service: { name: notifications-api, port: { number: 80 } } }
+          # Front de démonstration (32-web.yaml) : tout le reste. Traefik donne la priorité aux chemins les plus
+          # longs, /api/* ne lui parvient donc jamais. Le front ne sert que ses fichiers : /health/*, /openapi/*
+          # et tout chemin inconnu répondent 404
+          - path: /
+            pathType: Prefix
+            backend: { service: { name: web, port: { number: 80 } } }
 ---
 apiVersion: traefik.io/v1alpha1
 kind: Middleware

@@ -7,7 +7,7 @@
         <Configuration>
           <Format>cobertura,opencover</Format>
           <!-- Seul le code de production est mesuré -->
-          <Include>[Collector.*.Api]*,[Collector.Contracts]*,[Collector.ServiceDefaults]*</Include>
+          <Include>[Collector.*.Api]*,[Collector.Contracts]*,[Collector.ServiceDefaults]*,[Collector.Web]*</Include>
           <!-- Code généré : migrations EF Core, générateurs de source (OpenAPI, Regex, LoggerMessage : [GeneratedCode]).
                Surtout PAS CompilerGeneratedAttribute : le compilateur l'appose aux machines à états des méthodes async
                et au Program des instructions de niveau supérieur, qui seraient alors exclus de la mesure

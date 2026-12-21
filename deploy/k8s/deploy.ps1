@@ -9,7 +9,7 @@
   4. Données et messagerie : PostgreSQL (CNPG), RabbitMQ et sa topologie (vhost, exchanges, files, utilisateurs).
   5. Keycloak : realm dérivé de deploy/keycloak/collector-realm.json sans comptes ni clients de démonstration,
      puis configuration idempotente (deploy/keycloak/configure-cluster.sh).
-  6. Migrations EF Core (Jobs), puis services applicatifs, Ingress et NetworkPolicies (entrée et sortie,
+  6. Migrations EF Core (Jobs), puis services applicatifs et front, Ingress et NetworkPolicies (entrée et sortie,
      règles vers l'API Kubernetes générées selon l'adresse du cluster).
   Sécurité (docs/08) : AC interne recopiée pour les flux TLS internes (R-06), registres autorisés (R-09).
 
@@ -260,6 +260,7 @@ Write-Step "Images applicatives $Version"
 $images = @(
     @{ Name = "collector/catalog-api:$Version"; Dockerfile = 'src/Collector.Catalog.Api/Dockerfile'; Context = $root },
     @{ Name = "collector/notifications-api:$Version"; Dockerfile = 'src/Collector.Notifications.Api/Dockerfile'; Context = $root },
+    @{ Name = "collector/web:$Version"; Dockerfile = 'src/Collector.Web/Dockerfile'; Context = $root },
     # Keycloak pré-compilé : version propre, indépendante de celle des services
     @{ Name = 'collector/keycloak:26.8.3-2'; Dockerfile = 'deploy/keycloak/Dockerfile'; Context = "$root\deploy\keycloak" })
 foreach ($image in $images) {
@@ -398,13 +399,15 @@ Invoke-Kubectl wait job/catalog-migrate job/notifications-migrate -n collector -
 Write-Step 'Services applicatifs, Ingress et politiques réseau'
 Invoke-Kubectl apply -f "$k8s\apps\30-catalog.yaml"
 Invoke-Kubectl apply -f "$k8s\apps\31-notifications.yaml"
+Invoke-Kubectl apply -f "$k8s\apps\32-web.yaml"
 Invoke-Kubectl apply -f "$k8s\apps\40-ingress.yaml"
 Set-ApiServerEgressPolicy
 Invoke-Kubectl apply -f "$k8s\apps\50-network-policies.yaml"
 # Une image retaguée à l'identique n'entraîne pas de nouveau déploiement : on force le redémarrage
-Invoke-Kubectl rollout restart deployment/catalog-api deployment/notifications-api -n collector
+Invoke-Kubectl rollout restart deployment/catalog-api deployment/notifications-api deployment/web -n collector
 Invoke-Kubectl rollout status deployment/catalog-api -n collector --timeout=300s
 Invoke-Kubectl rollout status deployment/notifications-api -n collector --timeout=300s
+Invoke-Kubectl rollout status deployment/web -n collector --timeout=300s
 Invoke-Kubectl wait certificate --all -n collector --for=condition=Ready --timeout=120s
 Invoke-Kubectl wait certificate --all -n identity --for=condition=Ready --timeout=120s
 
@@ -415,6 +418,7 @@ Write-Host @"
 Accès (dans un autre terminal) :
   kubectl port-forward -n ingress svc/traefik 8443:443
   curl.exe --resolve collector.local:8443:127.0.0.1 -k https://collector.local:8443/api/items
+  Front (navigateur) : https://collector.local, voir « Front de démonstration » dans deploy/k8s/README.md
   Grafana : kubectl port-forward -n observability svc/grafana 3000:80   (admin / secret grafana-admin)
   Jaeger  : kubectl port-forward -n observability svc/jaeger 16686:16686
 "@

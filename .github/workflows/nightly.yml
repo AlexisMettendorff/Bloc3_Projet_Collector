@@ -51,6 +51,7 @@ jobs:
         image:
           - { name: catalog-api, dockerfile: src/Collector.Catalog.Api/Dockerfile, context: . }
           - { name: notifications-api, dockerfile: src/Collector.Notifications.Api/Dockerfile, context: . }
+          - { name: web, dockerfile: src/Collector.Web/Dockerfile, context: . }
           - { name: keycloak, dockerfile: deploy/keycloak/Dockerfile, context: deploy/keycloak, vex: deploy/keycloak/keycloak.openvex.json }
     env:
       VEX: ${{ matrix.image.vex }}

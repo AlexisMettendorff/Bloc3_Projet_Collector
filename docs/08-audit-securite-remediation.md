@@ -345,7 +345,12 @@ la même cotation. Ces indicateurs complètent l'indicateur 3 (sécurité) de [0
   *Security* du dépôt, où elles sont traitées comme les autres constats ;
 - le scénario de charge en écriture, mesuré depuis à 40 itérations/s (p95 écriture : 8,8 à 11,7 ms, voir
   [07 § 7.4](07-deploiement-montee-en-charge.md)) ; la pleine charge attend la recette ;
-- les modules absents du POC : paiement, chat, front web.
+- les modules absents du POC : paiement, chat ;
+- le front de démonstration, ajouté après l'audit (21/12/2026). Ses protections sont décrites en
+  [05 § 5.3](05-architecture.md#zones-de-confiance-et-contrôles) (politique de contenu stricte, Trusted Types, PKCE,
+  pod sans aucun flux sortant) et ne changent pas le résultat des sondes (0 / 28). Ses comptes de démonstration
+  respectent R-01 : absents du realm versionné, mot de passe aléatoire, supprimés après l'enregistrement
+  ([`demo-data.sh --delete`](../deploy/k8s/demo-data.sh)).
 
 Le test d'intrusion externe (R-13) reste indispensable : un audit réalisé par l'équipe qui a construit le système a
 les angles morts de ses concepteurs.

@@ -29,7 +29,7 @@ updates:
         patterns: ["xunit*", "Reqnroll*", "Testcontainers*", "coverlet*", "Microsoft.NET.Test.Sdk"]
 
   - package-ecosystem: docker
-    directories: ["/src/Collector.Catalog.Api", "/src/Collector.Notifications.Api", "/deploy/keycloak"]
+    directories: ["/src/Collector.Catalog.Api", "/src/Collector.Notifications.Api", "/src/Collector.Web", "/deploy/keycloak"]
     schedule: { interval: weekly, day: monday }
     ignore:
       # SDK et runtime .NET : rester sur la version LTS 10 (le SDK est aussi fixé par global.json)

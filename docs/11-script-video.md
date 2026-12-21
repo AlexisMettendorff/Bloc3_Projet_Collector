@@ -11,19 +11,32 @@
    (`kubectl get pods -A`).
 2. Lancer une fois `deploy/audit/smoke-test.sh` et `deploy/audit/run-probes.sh` : les deux doivent finir sans écart.
    Ce premier passage « chauffe » aussi les connexions (la première requête prend environ 1 s).
-3. Ouvrir une **PR `main → prod`**, sans la fusionner, et attendre la fin de sa CI : le contrôle de promotion doit
+3. Préparer le front (une fois : fichier `hosts` et AC interne, voir
+   [deploy/k8s/README.md](../deploy/k8s/README.md#front-de-démonstration-navigateur)), puis, dans cet ordre :
+   ```bash
+   deploy/k8s/demo-data.sh --purge-smoke   # retire les articles « [smoke] » du catalogue
+   deploy/k8s/demo-data.sh --delete        # repart de zéro si les comptes existent déjà
+   deploy/k8s/demo-data.sh                 # vendeur-demo, acheteur-demo et 6 articles
+   ```
+   Noter le mot de passe affiché, **hors de l'écran filmé**. Se connecter une fois avec chaque compte, puis se
+   déconnecter.
+4. Ouvrir une **PR `main → prod`**, sans la fusionner, et attendre la fin de sa CI : le contrôle de promotion doit
    être rouge et la fusion bloquée (scène 11). La fermer après l'enregistrement.
-4. Vérifier que **le dernier run de la CI sur `main` est vert**, job *Promotion main → test* compris (scène 11) et que la page SonarQube Cloud montre
+5. Vérifier que **le dernier run de la CI sur `main` est vert**, job *Promotion main → test* compris (scène 11) et que la page SonarQube Cloud montre
    l'analyse de ce run (scène 12). Le constat OTLP (A-14) doit y être marqué *Accepted*, avec un commentaire qui
    renvoie à R-14. Relever les chiffres affichés (notes, couverture) et adapter les phrases de la scène 12 s'ils
    diffèrent de ceux du script.
-5. Répéter la vidéo une fois à blanc, chronomètre en main.
+6. Répéter la vidéo une fois à blanc, chronomètre en main. Elle crée des annonces : refaire ensuite le point 3.
 
 **Juste avant**
 - Fermer toutes les applications inutiles : l'hôte sature sous 2 Go de mémoire libre (incidents D14, D20).
 - OBS Studio : 1920×1080, 30 i/s, **encodeur NVIDIA NVENC** (pour ne pas prendre de CPU au cluster), micro testé.
 - Terminal : police 18 à 20 pt, fond sombre, fenêtre plein écran. Deux onglets : **T1** (bash, Git Bash) et
   **T2** (PowerShell).
+- Front (scène 6) : **deux fenêtres** côte à côte, chacune sur une moitié de l'écran, zoom à 90 %, toutes deux sur
+  `https://collector.local`, non connectées :
+  - **fenêtre V** (vendeur) : fenêtre normale ;
+  - **fenêtre A** (acheteur) : fenêtre de navigation privée (sinon la session Keycloak serait partagée).
 - Navigateur, un onglet par écran, déjà ouverts et zoomés à 125 % :
   1. dépôt GitHub, `docs/04-exigences-backlog.md` ;
   2. `docs/05-architecture.md`, à la § 5.3 (le schéma s'affiche sur GitHub) ;
@@ -36,6 +49,7 @@
   9. `docs/08-audit-securite-remediation.md`, à la § 8.8.
 - Port-forwards ouverts dans un troisième terminal, hors champ :
   ```powershell
+  kubectl port-forward -n ingress svc/traefik 443:443
   kubectl port-forward -n observability svc/grafana 3000:80
   kubectl port-forward -n observability svc/jaeger 16686:16686
   ```
@@ -53,11 +67,11 @@
 | 3 | 1:30 – 2:30 | Architecture | `docs/05`, schéma § 5.3 |
 | 4 ★ | 2:30 – 3:00 | Le cluster | T1 : `kubectl get pods -A` |
 | 5 ★ | 3:00 – 3:30 | Lancement du test de charge | T2 : `run-load-test.ps1` |
-| 6 ★ | 3:30 – 4:40 | Parcours métier de bout en bout | T1 : `smoke-test.sh` |
-| 7 | 4:40 – 5:30 | Trace distribuée | Jaeger |
-| 8 | 5:30 – 6:10 | Règle anti-contournement RG-07 | T1 : `dotnet test` |
-| 9 ★ | 6:10 – 7:10 | Sondes de sécurité | T1 : `run-probes.sh` |
-| 10 ★ | 7:10 – 8:30 | Montée en charge | T2, puis Grafana |
+| 6 ★ | 3:30 – 5:20 | Parcours métier dans le front | Fenêtres V et A |
+| 7 | 5:20 – 6:00 | Trace distribuée | Jaeger |
+| 8 | 6:00 – 6:30 | Règle anti-contournement RG-07 | T1 : `dotnet test` |
+| 9 ★ | 6:30 – 7:20 | Sondes de sécurité | T1 : `run-probes.sh` |
+| 10 ★ | 7:20 – 8:30 | Montée en charge | T2, puis Grafana |
 | 11 ★ | 8:30 – 9:40 | Chaîne CI/CD et branches de promotion | `docs/02` § 2.1, GitHub Actions, PR bloquée |
 | 12 ★ | 9:40 – 10:50 | Qualité du code : SonarQube Cloud | SonarQube Cloud |
 | 13 | 10:50 – 11:30 | Audit et remédiation | `docs/08`, § 8.8 |
@@ -97,8 +111,8 @@ pendant la scène 10.
 catalog-api → PostgreSQL et RabbitMQ → notifications-api.
 
 > « Voici l'architecture du prototype, telle qu'elle tourne sur le cluster.
-> Les requêtes entrent par Traefik, en HTTPS. Deux services en .NET 10 : Catalog, pour les articles et les
-> prix, et Notifications.
+> Les requêtes entrent par Traefik, en HTTPS. Le navigateur y charge un petit front de démonstration ; ses
+> appels vont à deux services en .NET 10 : Catalog, pour les articles et les prix, et Notifications.
 > Quand un prix change, Catalog enregistre le prix et l'événement dans la même transaction PostgreSQL : c'est
 > le pattern outbox. L'événement est ensuite publié sur RabbitMQ, et Notifications le consomme. Aucun
 > événement ne peut donc être perdu, même si RabbitMQ est en panne.
@@ -115,7 +129,7 @@ kubectl get pods -A
 ```
 
 > « Le tout est déployé sur Minikube par un seul script, idempotent.
-> On retrouve un namespace par rôle : les API dans collector, Keycloak dans identity, PostgreSQL dans data,
+> On retrouve un namespace par rôle : les API et le front dans collector, Keycloak dans identity, PostgreSQL dans data,
 > RabbitMQ et ses trois nœuds dans messaging, les sauvegardes dans backup, et l'observabilité. Tous les pods
 > sont prêts. »
 
@@ -131,37 +145,50 @@ kubectl get pods -A
 > le catalogue et monte jusqu'à 150 itérations par seconde. On regardera le résultat dans quelques minutes.
 > Pour l'instant, le service tourne sur deux réplicas. »
 
-## 6 ★ Parcours métier de bout en bout (3:30 – 4:40)
+## 6 ★ Parcours métier dans le front (3:30 – 5:20)
 
-**Écran** : T1.
+**Écrans** : fenêtres V (vendeur) et A (acheteur), côte à côte. Actions dans l'ordre :
+1. **V** : le catalogue ; cliquer sur le filtre *Figurines*, puis sur *Tout*.
+2. **V** : *Connexion* → page Keycloak → `vendeur-demo` et le mot de passe → retour au site, pseudonyme affiché.
+3. **V** : *Vendre* → exemple **Conforme** → *Mettre en vente* : statut **Publié**.
+4. **V** : *Vendre* → exemple **Coordonnée masquée** → *Mettre en vente* : statut **En revue manuelle**. Montrer
+   la phrase « … collec98 arobase mail point com » dans la description.
+5. **A** : *Connexion* avec `acheteur-demo` ; ouvrir la figurine publiée à l'étape 3 (première carte du
+   catalogue) → *Suivre cet article*.
+6. **V** : *Catalogue* → la même figurine → *Espace vendeur* : nouveau prix **119,90** → *Modifier le prix*.
+7. **A** : sans rien toucher, l'alerte apparaît en bas à droite (quelques secondes), le badge passe à 1 et le
+   prix de la fiche se met à jour. Cliquer sur *Mes alertes*.
 
-```bash
-deploy/audit/smoke-test.sh
-```
+> « Voici le front de démonstration, servi par le cluster. C'est un catalogue public, filtrable par catégorie.
+> Je me connecte en vendeur. La connexion passe par Keycloak, avec le flux Authorization Code et PKCE : le site
+> ne voit jamais mon mot de passe.
+> Je mets un objet en vente. Le contrôle automatique est fait par l'API : l'annonce est conforme, elle est
+> publiée tout de suite.
+> Deuxième annonce : dans la description, une adresse email déguisée, « arobase », « point com ». Elle n'est pas
+> refusée, mais envoyée en revue manuelle : c'est la règle RG-07, qui protège la commission du site.
+> À droite, je suis un acheteur, dans une autre session. Je trouve la figurine et je la suis.
+> Côté vendeur, je baisse son prix à 119,90 euros. L'historique des prix est enregistré.
+> Et sans recharger la page, l'acheteur reçoit l'alerte : le changement de prix a traversé Catalog, PostgreSQL,
+> l'outbox, RabbitMQ, puis Notifications.
+> Ce front n'utilise aucune bibliothèque externe, et sa politique de sécurité interdit tout script injecté. »
 
-Pendant l'exécution, montrer chaque ligne `OK` à la souris.
+Point d'oral : le même parcours est rejoué sans navigateur par `deploy/audit/smoke-test.sh`, après chaque
+déploiement (plan B si le front ne s'affiche pas).
 
-> « Ce script rejoue le parcours complet, sur le cluster, comme le ferait le front.
-> Il crée un vendeur et un acheteur temporaires, qui se connectent par Authorization Code avec PKCE.
-> Le vendeur publie un article. L'acheteur le suit. Le vendeur baisse le prix.
-> Et la notification arrive chez l'acheteur : la requête est passée par Catalog, PostgreSQL, l'outbox,
-> RabbitMQ, puis Notifications.
-> Les comptes de test sont supprimés à la fin. Parcours validé. »
-
-## 7 Trace distribuée (4:40 – 5:30)
+## 7 Trace distribuée (5:20 – 6:00)
 
 **Écran** : Jaeger. Service `catalog-api`, opération `PATCH /api/items/{id}/price`, *Find Traces*, ouvrir la
 trace la plus récente.
 
 > « Les deux services sont instrumentés avec OpenTelemetry.
-> Voici la trace du changement de prix que l'on vient de faire. Elle commence par la requête HTTP, passe par
+> Voici la trace du changement de prix que l'on vient de faire dans le front. Elle commence par la requête HTTP, passe par
 > la transaction PostgreSQL, puis par la publication de l'outbox, et se termine dans le service
 > Notifications.
 > Le contexte de trace est enregistré dans l'outbox, puis transmis dans le message RabbitMQ. Même si la
 > publication est asynchrone, on garde une seule trace de bout en bout. C'est précieux pour diagnostiquer un
 > incident en production. »
 
-## 8 Règle anti-contournement RG-07 (5:30 – 6:10)
+## 8 Règle anti-contournement RG-07 (6:00 – 6:30)
 
 **Écran** : T1.
 
@@ -169,13 +196,12 @@ trace la plus récente.
 dotnet test tests/Collector.Catalog.UnitTests --filter "FullyQualifiedName~ContactInfoDetector"
 ```
 
-> « Revenons à la règle RG-07. Lors de l'audit, j'ai écrit un corpus de douze tentatives de contournement :
-> "arobase", "point com", chiffres espacés, numéro en toutes lettres…
-> Au départ, onze sur douze passaient. Après correction, le détecteur les arrête toutes, sans bloquer les
-> descriptions ordinaires comme un ISBN ou une date. Une coordonnée masquée envoie l'annonce en revue
-> manuelle plutôt que de la refuser, pour limiter l'effet d'un faux positif. »
+> « On a vu la règle RG-07 dans le front. Derrière, lors de l'audit, j'ai écrit un corpus de douze tentatives
+> de contournement : "arobase", chiffres espacés, numéro en toutes lettres…
+> Au départ, onze sur douze passaient. Aujourd'hui, le détecteur les arrête toutes, sans bloquer les
+> descriptions ordinaires comme un ISBN ou une date. »
 
-## 9 ★ Sondes de sécurité (6:10 – 7:10)
+## 9 ★ Sondes de sécurité (6:30 – 7:20)
 
 **Écran** : T1.
 
@@ -193,7 +219,7 @@ Au montage, couper l'attente de la rafale. Finir sur la dernière ligne (0 écar
 > Vingt-huit contrôles, zéro écart. Lors de l'audit initial, on en comptait sept. Le script renvoie une erreur
 > au premier écart : il sert de test de non-régression. »
 
-## 10 ★ Montée en charge (7:10 – 8:30)
+## 10 ★ Montée en charge (7:20 – 8:30)
 
 **Écran** : T2 d'abord (lignes de suivi de l'HPA), puis Grafana, rangées *API* et *Élasticité*.
 
@@ -219,7 +245,7 @@ Si le test n'a pas encore fini : laisser T2 visible jusqu'au rapport k6 (seuils 
 
 > « Le code suit quatre branches. On développe sur dev, puis on ouvre une pull request vers main.
 > À chaque pull request, la chaîne d'intégration s'exécute. Elle cherche les secrets dans tout l'historique,
-> compile avec les avertissements traités comme des erreurs, lance les 200 tests et exige 80 % de couverture : on
+> compile avec les avertissements traités comme des erreurs, lance les 214 tests et exige 80 % de couverture : on
 > est au-dessus de 90 %. Elle analyse le code avec CodeQL, scanne les images et les manifests avec Trivy, et
 > lance OWASP ZAP contre les deux API, sur un environnement éphémère.
 > Les branches main et prod sont protégées : on n'y entre que par une pull request, et seulement si tous ces
@@ -286,7 +312,8 @@ corrige, ou on l'accepte dans SonarQube avec un renvoi au plan.
 ## Version courte (≈ 7 min)
 
 Scènes 1, 2, 4, 5, 6, 9, 10, 11, 12 et 14. Dans la scène 11, montrer seulement le schéma des branches et la PR bloquée (environ 40 s). Dans la scène 12, garder seulement la quality gate, les notes et le
-constat réel (environ 40 s). Dans la scène 6, ajouter une phrase pour remplacer l'architecture :
+constat réel (environ 40 s). Dans la scène 6, sauter l'étape 4 (coordonnée masquée, environ 20 s) et ajouter une
+phrase pour remplacer l'architecture :
 
 > « Derrière ce parcours : Traefik en entrée, deux services .NET, PostgreSQL, RabbitMQ avec une outbox pour ne
 > perdre aucun événement, et Keycloak pour l'identité. »
@@ -297,5 +324,7 @@ constat réel (environ 40 s). Dans la scène 6, ajouter une phrase pour remplace
 |---|---|
 | Une ligne `ÉCHEC` ou `ÉCART` | Arrêter l'enregistrement, relancer le script hors caméra pour comprendre, reprendre la scène |
 | Nœud `NotReady`, pods qui redémarrent | Fermer OBS et les autres applications, attendre le retour des pods, ne pas relancer la charge tout de suite |
+| Le front : certificat refusé ou site introuvable | Vérifier le port-forward 443, le fichier `hosts` et l'AC importée ; sinon jouer la scène 6 avec `smoke-test.sh` |
+| Le front : mot de passe refusé | Relancer `deploy/k8s/demo-data.sh` hors caméra : il génère un nouveau mot de passe |
 | Jaeger ne trouve pas la trace | Élargir *Lookback* à 15 min, ou chercher sur le service `notifications-api` |
 | Test de charge lent à monter | Enregistrer la scène 10 séparément, plus tard, et la placer au montage |

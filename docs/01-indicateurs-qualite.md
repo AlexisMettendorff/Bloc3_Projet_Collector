@@ -16,7 +16,7 @@ Seules les caractéristiques **prioritaires pour la v1** sont instrumentées par
 | **Sécurité** (confidentialité, intégrité, authenticité, non-répudiation) | Paiement CB, données personnelles (RGPD), interdiction d'échanger email/téléphone | **Critique** |
 | **Maintenabilité** (modularité, analysabilité, modifiabilité, testabilité) | « Faciliter la mise à jour et l'ajout rapide de fonctionnalités » (enchères, live, bot…) | Haute |
 | **Flexibilité** (adaptabilité, scalabilité) | Montée en charge, outil anti-fraude interne ou acheté (intégration découplée) | Moyenne |
-| Capacité d'interaction (accessibilité, i18n) | Internationalisation et accessibilité exigées | Moyenne (front hors POC) |
+| Capacité d'interaction (accessibilité, i18n) | Internationalisation et accessibilité exigées | Moyenne (POC : front de démonstration seulement, non mesuré) |
 | Compatibilité (interopérabilité) | Intégration outil anti-fraude, sites partenaires publicitaires | Moyenne |
 | Sûreté | Non applicable (pas de risque physique) | — |
 

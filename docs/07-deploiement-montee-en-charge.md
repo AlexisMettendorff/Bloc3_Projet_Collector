@@ -8,13 +8,14 @@
 
 ```mermaid
 flowchart LR
-    client([Client HTTPS]) --> traefik
+    client([Navigateur, client HTTPS]) --> traefik
     subgraph ingress
         traefik["Traefik 3<br/>TLS ≥ 1.2, en-têtes, rate limit"]
     end
     subgraph collector["collector (PSA restricted)"]
         catalog["catalog-api ×2..5<br/>HPA, PDB"]
         notif["notifications-api ×2..4<br/>HPA, PDB"]
+        web["web ×2<br/>front de démonstration, PDB"]
     end
     subgraph identity["identity (PSA restricted)"]
         kc[Keycloak 26]
@@ -29,7 +30,7 @@ flowchart LR
         otel[OTel Collector] --> prom[Prometheus] --> graf[Grafana]
         otel --> jaeger[Jaeger]
     end
-    traefik --> catalog & notif & kc
+    traefik --> catalog & notif & web & kc
     catalog -->|TLS| pg
     notif -->|TLS| pg
     kc --> pg
@@ -41,6 +42,7 @@ flowchart LR
 |---|---|---|---|
 | Entrée | Traefik (chart 43.3.1), cert-manager v1.22.0 | 3.x | HTTPS, redirection HTTP → HTTPS, certificats émis par une AC interne |
 | Applications | `catalog-api`, `notifications-api` | 0.2.6 | Images *chiseled* .NET 10 (sans shell ni gestionnaire de paquets), 137 Mo |
+| Front | `web` (ajouté le 21/12/2026) | 0.2.6 | Pages statiques servies par un hôte ASP.NET Core minimal, même image de base *chiseled* (124 Mo) ; sondes sur un port de gestion (8081) absent du Service |
 | Données | CloudNativePG (chart 0.30.0) | PostgreSQL 18.7 | Une base et un rôle par service ; réplication synchrone |
 | Messagerie | RabbitMQ Cluster et Topology Operators v2.23.3 / v1.20.6 | RabbitMQ 4.3.4 | 3 nœuds, files *quorum* répliquées, AMQPS seul (5671) ; topologie déclarée en CRD (vhost, exchanges, files, utilisateurs, permissions) |
 | Identité | Keycloak, image `collector/keycloak:26.8.3-2` | 26.8.3 | 2 réplicas (paramètre `-KeycloakReplicas`), HTTPS interne. Image pré-compilée, base épinglée par empreinte (`kc.sh build` dans [deploy/keycloak/Dockerfile](../deploy/keycloak/Dockerfile)) : démarrage `--optimized`, système de fichiers en lecture seule ; realm dérivé du dépôt sans comptes de démonstration, puis configuré par kcadm (R-01, R-03 de [08](08-audit-securite-remediation.md)) |
@@ -56,7 +58,7 @@ dépendances, et attend à chaque fois l'état prêt :
 4. stockage des sauvegardes, PostgreSQL (archivage vérifié, première sauvegarde réussie) et RabbitMQ ;
 5. Keycloak, puis sa configuration par kcadm ;
 6. migrations ;
-7. services, Ingress et politiques réseau.
+7. services et front, Ingress et politiques réseau.
 
 Il est **idempotent** : il a été relancé 5 fois pendant la mise au point, sur un cluster partiellement déployé, sans nettoyage manuel sauf dans le cas D3 (§ 7.5).
 
@@ -70,9 +72,9 @@ Il est **idempotent** : il a été relancé 5 fois pendant la mise au point, sur
 | Secrets protégés (R-12) | Secrets **chiffrés au repos dans etcd** ([`encrypt-secrets.sh`](../deploy/k8s/platform/encrypt-secrets.sh)) ; identifiants des API **montés en fichiers** (pas de variables d'environnement), relus à chaque connexion ; rotation sans redémarrage ([`rotate-credentials.sh`](../deploy/k8s/rotate-credentials.sh)) | 0 Secret en clair sur 73, lu directement dans etcd ; rotation PostgreSQL et RabbitMQ vérifiée, 0 redémarrage |
 | Moindre privilège des données | Un rôle PostgreSQL par service ; un utilisateur RabbitMQ par service, sans droit `configure` (catalog : écriture sur `catalog.events` uniquement ; notifications : lecture de sa seule file) | Testé en intégration (refus AMQP 403) |
 | Pods durcis | Pod Security Admission `restricted` sur `collector` et `identity` : non-root, `allowPrivilegeEscalation: false`, capabilities supprimées, seccomp `RuntimeDefault`, système de fichiers en lecture seule (Keycloak compris depuis l'étape CI de sécurité), UID et GID ≥ 10000 (pas de collision avec un utilisateur de l'hôte), limites CPU, mémoire et stockage éphémère, jeton de compte de service non monté | Pods admis ; tout pod non conforme est refusé ; `trivy config` : 0 constat sur les manifests (exceptions justifiées dans `.trivyignore.yaml`, voir [02 § 2.5](02-devsecops-cicd.md)) |
-| Isolation réseau | 31 NetworkPolicies : refus par défaut des flux **entrants et sortants** (DNS seul autorisé en sortie), puis ouverture flux par flux, filtrée par namespace **et** rôle de pod (`app.kubernetes.io/component`) : seuls les pods des API et des migrations atteignent PostgreSQL, seul `ingress` atteint les API, seules les API atteignent Keycloak et RabbitMQ, seuls les pods PostgreSQL atteignent le stockage des sauvegardes (R-05 de [08](08-audit-securite-remediation.md)) | `run-probes.sh` : 28 contrôles, 0 écart ; parcours de bout en bout par `smoke-test.sh` ; le test de charge a eu besoin d'une ouverture explicite (§ 7.4) |
+| Isolation réseau | 32 NetworkPolicies : refus par défaut des flux **entrants et sortants** (DNS seul autorisé en sortie), puis ouverture flux par flux, filtrée par namespace **et** rôle de pod (`app.kubernetes.io/component`) : seuls les pods des API et des migrations atteignent PostgreSQL, seul `ingress` atteint les API et le front (qui ne joint rien), seules les API atteignent Keycloak et RabbitMQ, seuls les pods PostgreSQL atteignent le stockage des sauvegardes (R-05 de [08](08-audit-securite-remediation.md)) | `run-probes.sh` : 28 contrôles, 0 écart ; parcours de bout en bout par `smoke-test.sh` ; le test de charge a eu besoin d'une ouverture explicite (§ 7.4) |
 | Chiffrement | TLS en entrée (Traefik, TLS ≥ 1.2, suites AEAD, `sniStrict`) ; TLS interne vérifié par une AC unique (cert-manager) : PostgreSQL en `VerifyFull`, AMQPS, Keycloak en HTTPS (R-06). Télémétrie OTLP encore en clair (A-14, correction R-14) | En-têtes HSTS et `nosniff` présents ; `nosniff` et `Cross-Origin-Resource-Policy` sont aussi posés par les services eux-mêmes (constat OWASP ZAP), donc sans dépendre de l'Ingress |
-| Exposition minimale | Ingress limité aux routes publiques des API ; pour Keycloak, seuls `/realms/collector` et `/resources` sont exposés (console d'administration non exposée) ; limitation de débit (50 req/s par IP, 20 sur Keycloak) | — |
+| Exposition minimale | Ingress limité aux routes publiques des API et aux pages du front (`/`, sans repli : tout chemin inconnu répond 404) ; pour Keycloak, seuls `/realms/collector` et `/resources` sont exposés (console d'administration non exposée) ; limitation de débit (50 req/s par IP, 20 sur Keycloak) | — |
 | Disponibilité | 2 réplicas minimum (API, Keycloak), RabbitMQ à 3 nœuds, `PodDisruptionBudget`, sondes *startup*, *readiness* et *liveness* | Le PDB autorise une seule interruption volontaire à la fois ; `smoke-test.sh --failover` : perte d'un Keycloak puis d'un nœud RabbitMQ sous trafic, 0 erreur sur 36 requêtes |
 | Sauvegardes | Archivage continu des WAL (`archive_timeout` 60 s), sauvegarde quotidienne, rétention 30 jours ; stockage dans un namespace séparé, accès HTTPS vérifié par l'AC interne | Restauration chronométrée par [`restore-test.sh`](../deploy/k8s/backup/restore-test.sh) : RPO 11 s, RTO 47 s, puis RPO 0 s, RTO 90 s après le passage au TLS interne |
 | Admission des images | `ValidatingAdmissionPolicy` sur `collector` et `identity` : seules les images du projet et l'image de sonde épinglée par empreinte sont admises ; images signées par cosign dans la CI (R-09) | `nginx`, `ghcr.io/attacker/…` et une image non épinglée sont refusées |
