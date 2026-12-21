@@ -19,7 +19,7 @@ chmod 777 "$REPORTS"   # ZAP écrit ses rapports sous l'utilisateur zap (UID 100
 REPORTS="$(cd "$REPORTS" && pwd)"
 REPORTS_MOUNT="$REPORTS"
 PYTHON="python3"
-if [ -n "${MSYSTEM:-}" ]; then
+if [[ -n "${MSYSTEM:-}" ]]; then
   # Git Bash (Windows) : pas de conversion automatique des chemins des conteneurs (/zap/wrk, /opt/...),
   # donc chemins de l'hôte fournis directement au format Windows
   export MSYS_NO_PATHCONV=1
@@ -63,7 +63,7 @@ echo "==> Jetons de test (Keycloak, compte de démonstration alice : vendeuse et
 TOKEN="$(net_curl -X POST http://keycloak:8080/realms/collector/protocol/openid-connect/token \
   -d grant_type=password -d client_id=collector-cli -d username=alice -d password=alice-dev-password \
   | sed -E 's/.*"access_token":"([^"]+)".*/\1/')"
-if [ "${#TOKEN}" -lt 100 ]; then echo "Jeton non obtenu" >&2; exit 1; fi
+if [[ "${#TOKEN}" -lt 100 ]]; then echo "Jeton non obtenu" >&2; exit 1; fi
 
 # Quelques données, pour que les routes paramétrées pointent sur des ressources existantes
 ITEM_ID="$(net_curl -X POST http://catalog-api:8080/api/items -H "Authorization: Bearer $TOKEN" \
@@ -84,7 +84,7 @@ for api in catalog-api notifications-api; do
       -I   # ne pas échouer sur les avertissements : la politique (High) est appliquée ci-dessous
   code=$?
   set -e
-  if [ "$code" -ne 0 ] && [ "$code" -ne 2 ]; then echo "  ZAP a échoué (code $code)" >&2; status=1; fi
+  if [[ "$code" -ne 0 && "$code" -ne 2 ]]; then echo "  ZAP a échoué (code $code)" >&2; status=1; fi
 done
 
 echo "==> Synthèse des alertes (politique : 0 alerte High)"
