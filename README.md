@@ -87,7 +87,7 @@ Mesures : [docs/07-deploiement-montee-en-charge.md](docs/07-deploiement-montee-e
 
 | Workflow | Déclencheur | Contrôles bloquants |
 |---|---|---|
-| [`ci.yml`](.github/workflows/ci.yml) | Push et pull request | Secrets (Gitleaks, historique complet) ; build et tests, couverture ≥ 80 %, quality gate SonarQube Cloud ; CodeQL (C# et workflows) ; Trivy sur les manifests et Dockerfiles ; Trivy sur les 3 images (critique/haute corrigeable) + SBOM CycloneDX ; DAST OWASP ZAP authentifié sur les 2 API. Sur `main` uniquement : push des images vers GHCR, signature cosign sans clé et attestation du SBOM |
+| [`ci.yml`](.github/workflows/ci.yml) | Push sur `main`, pull request vers `main` et `prod` | Secrets (Gitleaks, historique complet) ; build et tests, couverture ≥ 80 %, quality gate SonarQube Cloud ; CodeQL (C# et workflows) ; Trivy sur les manifests et Dockerfiles ; Trivy sur les 3 images (critique/haute corrigeable) + SBOM CycloneDX ; DAST OWASP ZAP authentifié sur les 2 API. Sur `main` uniquement : push des images vers GHCR, signature cosign sans clé et attestation du SBOM, puis promotion vers `test`. Sur les PR vers `prod` : contrôle de promotion (source `test`, contenu identique à une version de `main`) |
 | [`nightly.yml`](.github/workflows/nightly.yml) | Chaque nuit | Nouvelles CVE dans les dépendances NuGet et les images reconstruites ; sondes sur la recette (job inactif tant qu'elle n'existe pas) |
 | [`dependabot.yml`](.github/dependabot.yml) | Chaque lundi | Mises à jour groupées NuGet, images de base, actions GitHub (épinglées par SHA) |
 | [`security-review.yml`](.github/workflows/security-review.yml) | Chaque trimestre | Ouvre l'issue de revue de sécurité avec sa [liste de contrôle](.github/security-review-checklist.md) |
@@ -99,7 +99,7 @@ pre-commit install                      # Gitleaks + dotnet format avant chaque 
 deploy/ci/run-dast.sh zap-reports       # DAST : pile Docker Compose éphémère + ZAP (bash ou Git Bash)
 ```
 
-Activation de SonarQube Cloud (secret `SONAR_TOKEN`, variables `SONAR_ORGANIZATION` et `SONAR_PROJECT_KEY`), portes et exceptions justifiées : [docs/02-devsecops-cicd.md § 2.5](docs/02-devsecops-cicd.md). Conformité de la chaîne au processus décrit : [§ 2.6](docs/02-devsecops-cicd.md#26-conformité-de-la-chaîne-au-processus-décrit). Mesures : [docs/01-indicateurs-qualite.md § 1.5](docs/01-indicateurs-qualite.md#15-mesures-effectuées-sur-le-poc).
+Activation de SonarQube Cloud (secret `SONAR_TOKEN`, variables `SONAR_ORGANIZATION` et `SONAR_PROJECT_KEY`), portes et exceptions justifiées : [docs/02-devsecops-cicd.md § 2.5](docs/02-devsecops-cicd.md). Modèle de branches `dev` → `main` → `test` → `prod` : [§ 2.1](docs/02-devsecops-cicd.md#modèle-de-branches). Conformité de la chaîne au processus décrit : [§ 2.6](docs/02-devsecops-cicd.md#26-conformité-de-la-chaîne-au-processus-décrit). Mesures : [docs/01-indicateurs-qualite.md § 1.5](docs/01-indicateurs-qualite.md#15-mesures-effectuées-sur-le-poc).
 
 ## Structure
 

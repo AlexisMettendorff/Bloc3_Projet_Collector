@@ -8,7 +8,7 @@
 |---|---|---|
 | Méthode | **Scrum**, sprints de 2 semaines | Équipe réduite (lead dev + 2 devs + recrutements), besoin de réagir à l'évolution du marché |
 | Product Owner | Un des deux dirigeants (ex-chef de projet IT en ESN) | Il connaît le métier (salons, collectionneurs) et la gestion de projet |
-| Branches | **Trunk-based** : `main` toujours déployable, branches `feature/*` courtes (< 2 jours), merge par pull request | Limite les conflits et les intégrations « big bang » ; condition de la livraison continue |
+| Branches | **Branches de promotion** : `dev` (développement) → PR vers `main` → `test` (promotion automatique) → PR `test` → `prod`. Détail ci-dessous | `main` reste la seule entrée du code ; `prod` n'est atteignable que par une PR contrôlée, depuis `test` |
 | Commits | Conventional Commits (`feat:`, `fix:`, `chore:`…) | Changelog et numéro de version (SemVer) générés automatiquement |
 | Revue | 1 approbation obligatoire ; 2 si le code touche à l'authentification, au paiement ou aux données personnelles (fichier `CODEOWNERS`, créé à l'arrivée des développeurs : le POC a été écrit par le lead dev seul, voir § 2.6) | Revue par les pairs = contrôle qualité **et** sécurité |
 | Definition of Ready | US rédigée, critères d'acceptation en Gherkin, risques de sécurité identifiés (*abuse cases*), estimée | Les tests d'acceptation sont écrits avant le code |
@@ -23,6 +23,37 @@
 | Staging (bac à sable) | **Minikube** (Kubernetes, 1 nœud) | Déploiement complet, tests de bout en bout, sondes de sécurité, tests de charge, démonstration | POC : `deploy.ps1` lancé par le lead dev ; cible : automatique à chaque merge (§ 2.6) |
 | Recette (cible) | Kubernetes dimensionné comme la production | Charge de référence, sondes nocturnes, test d'intrusion ([09](09-test-intrusion-cahier-des-charges.md)) | Automatique (runner auto-hébergé) |
 | Production (cible) | Kubernetes managé — Azure AKS, région France Central | Exploitation | Approbation manuelle (*environment protection rule*) |
+
+### Modèle de branches
+
+```mermaid
+flowchart LR
+    dev["dev<br/>développement"] -- "PR + CI complète" --> main["main<br/>version de référence"]
+    main -- "promotion automatique<br/>si toute la CI est verte" --> test["test<br/>essais ponctuels permis"]
+    essai(["Essai d'un développeur<br/>push direct"]) -.-> test
+    test -- "PR + CI complète<br/>+ contrôle de promotion" --> prod["prod<br/>seul accès : PR depuis test"]
+```
+
+| Branche | Qui y écrit | Protection |
+|---|---|---|
+| `dev` | Les développeurs | Aucune |
+| `main` | **Uniquement par PR** (depuis `dev`, ou Dependabot), CI verte obligatoire | *Ruleset* : PR et vérifications obligatoires, ni `force push` ni suppression |
+| `test` | La CI (promotion de `main`), et les développeurs pour un essai ponctuel | Aucune : c'est son rôle |
+| `prod` | **Uniquement par PR depuis `test`**, CI verte et contrôle de promotion obligatoires | *Ruleset* : comme `main`, sans aucune exception, administrateur compris |
+
+**Le contrôle de promotion** (job `promotion-guard`) bloque toute PR vers `prod` qui ne vient pas de `test`, ou dont le
+contenu n'est identique à **aucune version de `main`**. Un essai fait directement sur `test` ne peut donc pas partir
+en production : il faut l'annuler sur `test`, ou le faire passer par `main`, avant de promouvoir. Seul du code passé
+par la PR vers `main` et par sa CI peut atteindre `prod`.
+
+**La promotion `main` → `test`** (job `promote-test`) se fait à la fin de la CI de `main`, si tous les jobs sont
+verts : avance rapide si `test` ne porte pas d'essai, fusion sinon. Si un essai entre en conflit avec `main`, le job
+échoue et demande de l'annuler. GitHub ne relance pas la CI sur un push fait par la CI elle-même : elle tourne sur la
+PR `test` → `prod`, qui est le point de contrôle.
+
+Aujourd'hui, `test` et `prod` ne déclenchent pas de déploiement : il n'existe pas encore d'environnement de recette ni
+de production joignable depuis GitHub (§ 2.6). Elles contrôlent ce qui **peut** être livré ; le déploiement s'y
+branchera avec ces environnements.
 
 Le choix d'Azure pour la production cible s'appuie sur l'écosystème Microsoft déjà en place (Office 365, Exchange, Entra ID) et sur l'hébergement des données en France (RGPD).
 
@@ -69,7 +100,7 @@ flowchart TB
         pre["1. Hooks pre-commit<br/>Gitleaks + dotnet format"]
     end
 
-    pre --> PR(["Pull request vers main<br/>ou push sur main"])
+    pre --> PR(["Pull request dev → main<br/>puis push sur main (fusion)"])
 
     subgraph CI["CI : ci.yml, à chaque PR et à chaque push sur main"]
         direction TB
@@ -104,8 +135,23 @@ flowchart TB
         d14 --> d15 --> d15b
     end
 
+    subgraph PROMO["Promotion par branches"]
+        direction TB
+        pt["P1. Promotion main → test<br/>job promote-test"]
+        ess(["Essai ponctuel<br/>push direct sur test"])
+        prt(["PR test → prod"])
+        pg{"P2. CI complète<br/>+ contrôle de promotion :<br/>source test, contenu = une version de main"}
+        pb["Branche prod"]
+        ess -.-> pt
+        pt --> prt --> pg
+        pg -- "OK" --> pb
+    end
+
+    sign --> pt
+    pg -- "KO" --> fail
     sign --> d14
-    d15b --> appr{"Approbation<br/>manuelle"}
+    pb --> appr{"Approbation<br/>manuelle"}
+    d15b --> appr
     appr -. "Oui" .-> prod["16. Production (cible)<br/>AKS, signature vérifiée à l'admission"]
     d14 --> mon["Monitoring<br/>Prometheus, Grafana, Jaeger, Alertmanager"]
     mon -. "incident / régression" .-> dev
@@ -136,6 +182,8 @@ dans le POC ; *Cible* = décrit, non réalisable sans l'environnement correspond
 | 9 | Build des 3 images (2 API, Keycloak) | job `images` | CI | PR, push `main` | Oui | Images OCI | — |
 | 10 | Scan Trivy des images (avec VEX pour Keycloak) et des manifests | jobs `images`, `iac` | CI | PR, push `main` | Oui (critique/haute corrigeable) | SARIF, SBOM CycloneDX | 3 |
 | 11 | Push GHCR, signature cosign sans clé, attestation SBOM | job `images` | CI | Push `main` | Oui | `ghcr.io/…:<sha>`, signature Rekor | 3 |
+| P1 | Promotion `main` → `test` | job `promote-test` | CI | Push `main`, tous les jobs verts | Oui (conflit avec un essai) | Branche `test` à jour | — |
+| P2 | Contrôle de promotion : PR depuis `test`, contenu identique à une version de `main` | job `promotion-guard` | CI | PR vers `prod` | Oui | Version de `main` promue | 1, 3 |
 | 12-13 | Environnement éphémère (Docker Compose, images de production) + DAST ZAP | job `dast` | CI | PR, push `main` | Oui (alerte High) | Rapports ZAP | 3 |
 | 14 | Déploiement sur Minikube | [`deploy.ps1`](../deploy/k8s/deploy.ps1) | Script | Après un merge, à la main | Oui (le script s'arrête si un état n'est pas atteint) | Release déployée | 4 |
 | 15 | Parcours de bout en bout et sondes de sécurité | [`smoke-test.sh`](../deploy/audit/smoke-test.sh), [`run-probes.sh`](../deploy/audit/run-probes.sh) | Script ; CI nocturne sur la recette (cible) | Après chaque déploiement | Oui (code de sortie) | Rapport des contrôles | 3, 4 |
@@ -248,6 +296,18 @@ Effectifs relevés par `dotnet test` ; mesures détaillées et historique en [01
 | `iac` | 10a | Trivy 0.77 `config` (manifests, Dockerfiles) | Constat critique ou haut |
 | `images` | 9 à 11 | Docker, Trivy 0.77 `image` (+ VEX OpenVEX pour Keycloak), SBOM CycloneDX ; sur `main` : GHCR, cosign (sans clé, OIDC GitHub) | CVE critique ou haute **avec correctif disponible** ; échec du push ou de la signature |
 | `dast` | 12-13 | OWASP ZAP 2.17.1, scan d'API guidé par OpenAPI et authentifié | Alerte de risque élevé (High) |
+| `promote-test` | P1 | git, jeton `GITHUB_TOKEN` limité à `contents: write` | Conflit entre `main` et un essai présent sur `test` |
+| `promotion-guard` | P2 | git | PR vers `prod` qui ne vient pas de `test`, ou dont le contenu n'est pas une version de `main` |
+
+**Règles de protection** (*rulesets* GitHub, *Settings → Rules → Rulesets*) :
+
+| Règle | `main` | `prod` |
+|---|---|---|
+| *Restrict deletions*, *Block force pushes* | ✅ | ✅ |
+| *Require a pull request before merging* (0 approbation : développeur seul, voir § 2.6) | ✅ | ✅ |
+| *Require status checks to pass* : `Secrets (Gitleaks)`, `Build, tests et qualité`, `SAST (CodeQL) (csharp)`, `SAST (CodeQL) (actions)`, `IaC (Trivy config)`, `Image catalog-api`, `Image notifications-api`, `Image keycloak`, `DAST (OWASP ZAP)` | ✅ | ✅ |
+| Vérification supplémentaire : `Contrôle de promotion (test → prod)` | — | ✅ |
+| *Bypass list* | vide | vide |
 
 Résultats publiés :
 - les workflows `nightly.yml` (jobs `dependencies`, `images`, `recette-probes`) et `security-review.yml` (job `issue`) complètent la chaîne (étapes N et T) ;
@@ -310,20 +370,22 @@ ou les manifests livrés ne l'est jamais. On le corrige, ou on l'accepte dans So
 
 ## 2.6 Conformité de la chaîne au processus décrit
 
-Bilan au 20/12/2026, étape par étape (numéros du § 2.3) :
+Bilan au 21/12/2026, étape par étape (numéros du § 2.3) :
 
 | Étapes | État | Commentaire |
 |---|---|---|
 | 1 à 13, N, T | **Implémentées** et exécutées sur GitHub Actions | Chaque job est bloquant, *quality gate* SonarQube Cloud comprise (active depuis le 20/12/2026) |
+| P1, P2 | **Implémentées** (jobs `promote-test`, `promotion-guard`) | Logique testée sur un dépôt jetable : avance rapide, essai refusé à la promotion, essai annulé puis accepté, conflit détecté. Les *rulesets* rendent `main` et `prod` inaccessibles autrement que par PR |
 | 14, 15, 15b | **Scripts versionnés, lancés à la main** | Le cluster du POC est un Minikube sur le poste du lead dev : un runner hébergé par GitHub ne peut pas l'atteindre. Les scripts font les mêmes vérifications qu'une étape de CI (arrêt au premier écart, code de sortie) |
 | 15 en nocturne | **Prêt, inactif** | Job `recette-probes` de `nightly.yml`, sur un runner auto-hébergé dans la recette ; s'active en définissant `RECETTE_ENABLED`. Aucun kubeconfig n'est stocké dans GitHub |
 | 16 | **Cible** | Production AKS, hors périmètre des consignes |
 
 Écarts de méthode, propres à un POC écrit par une seule personne :
-- **pas de pull request ni de revue par un pair** : les commits arrivent directement sur `main`, mais la même
-  CI tourne à chaque push, et les mises à jour de Dependabot passent, elles, par une PR ;
-- **protection de branche et `CODEOWNERS`** : à activer à l'arrivée des développeurs, avec les jobs du
-  § 2.5 comme vérifications obligatoires ;
+- **pas de revue par un pair** : les PR vers `main` et `prod` sont obligatoires, mais sans approbation exigée, car
+  un développeur seul ne peut pas approuver ses propres PR. À l'arrivée de l'équipe : 1 approbation, 2 pour le code
+  sensible, et un fichier `CODEOWNERS` ;
+- **les commits jusqu'au 21/12/2026** sont arrivés directement sur `main`, avant la mise en place des branches de
+  promotion ; la même CI tournait à chaque push ;
 - **E2E sur kind remplacé** : la phase 1 prévoyait un cluster kind éphémère dans la CI. Le DAST a été placé sur
   Docker Compose (§ 2.5, *Choix de mise en œuvre*), et le parcours de bout en bout sur Kubernetes est fait par
   `smoke-test.sh` sur Minikube.

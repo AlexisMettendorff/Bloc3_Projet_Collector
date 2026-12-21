@@ -3,11 +3,13 @@
 # actions GitHub sont épinglées par SHA de commit (un tag peut être déplacé, un SHA non).
 name: CI
 
+# Modèle de branches (docs/02 § 2.1) : dev → PR vers main → promotion automatique vers test → PR test → prod.
+# prod n'accepte que des PR depuis test, dont le contenu est une version de main (job promotion-guard).
 on:
   push:
     branches: [main]
   pull_request:
-    branches: [main]
+    branches: [main, prod]
   workflow_dispatch:
 
 permissions:
@@ -304,3 +306,73 @@ jobs:
         with:
           name: zap-reports
           path: zap-reports
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Promotion (docs/02 § 2.1) : une fois tous les jobs verts sur main, main est fusionnée dans test. Un push fait avec
+  # GITHUB_TOKEN ne relance pas la CI : elle tournera sur la PR test → prod, qui est le point de contrôle.
+  promote-test:
+    name: Promotion main → test
+    if: github.event_name == 'push' && github.ref == 'refs/heads/main'
+    needs: [secrets, build-test, codeql, iac, images, dast]
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write # push sur la branche test uniquement (test n'est pas protégée : les essais y sont permis)
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+
+      - name: Fusion de main dans test
+        run: |
+          git config user.name "github-actions[bot]"
+          git config user.email "41898282+github-actions[bot]@users.noreply.github.com"
+          if ! git rev-parse --verify --quiet origin/test >/dev/null; then
+            git push origin "HEAD:refs/heads/test"
+            echo "Branche test créée depuis main" >> "$GITHUB_STEP_SUMMARY"
+            exit 0
+          fi
+          git checkout -B test origin/test
+          # Avance rapide si test ne contient que main ; sinon fusion (test porte des essais en cours)
+          if git merge --ff-only origin/main; then
+            echo "test avancée sur main (avance rapide)" >> "$GITHUB_STEP_SUMMARY"
+          elif git merge --no-edit origin/main; then
+            echo "main fusionnée dans test, qui contient des essais : à annuler avant la promotion vers prod" >> "$GITHUB_STEP_SUMMARY"
+          else
+            git merge --abort
+            echo "::error::Conflit entre main et les essais présents sur test : annuler ces essais sur test, puis relancer la CI de main"
+            exit 1
+          fi
+          git push origin test
+
+  # ---------------------------------------------------------------------------------------------------------------
+  # Contrôle de promotion (docs/02 § 2.1) : prod n'accepte que des PR depuis test, et le contenu de test doit être
+  # identique à une version de main. Un essai fait directement sur test (jamais passé par main ni par la CI de main)
+  # ne peut donc pas atteindre prod : il faut l'annuler sur test avant de promouvoir.
+  promotion-guard:
+    name: Contrôle de promotion (test → prod)
+    if: github.event_name == 'pull_request' && github.base_ref == 'prod'
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@3d3c42e5aac5ba805825da76410c181273ba90b1 # v7.0.1
+        with:
+          fetch-depth: 0
+          ref: ${{ github.event.pull_request.head.sha }}
+
+      - name: Source test et contenu identique à une version de main
+        env:
+          HEAD_REF: ${{ github.head_ref }}
+          HEAD_SHA: ${{ github.event.pull_request.head.sha }}
+        run: |
+          if [[ "$HEAD_REF" != "test" ]]; then
+            echo "::error::prod n'accepte que des pull requests depuis test (reçu : $HEAD_REF)"
+            exit 1
+          fi
+          tree=$(git rev-parse "$HEAD_SHA^{tree}")
+          version=$(git log --format='%T %H' origin/main | awk -v t="$tree" '$1 == t { print $2; exit }')
+          if [[ -z "$version" ]]; then
+            echo "::error::test contient des modifications absentes de main : les annuler sur test (ou les faire passer par main)"
+            echo "Écart entre main et test :"
+            git diff --stat origin/main "$HEAD_SHA"
+            exit 1
+          fi
+          echo "Contenu de test identique à main@${version:0:7} : promotion autorisée" | tee -a "$GITHUB_STEP_SUMMARY"
